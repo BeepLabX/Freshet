@@ -1,0 +1,84 @@
+name: release
+# Run by hand from the Actions tab. A pre-release is not offered to installed copies
+# (they read releases/latest, which skips pre-releases); a full release is.
+on:
+  workflow_dispatch:
+    inputs:
+      prerelease:
+        description: 'Pre-release (not offered as an in-app update)'
+        type: boolean
+        default: true
+permissions:
+  contents: write
+concurrency: release
+jobs:
+  release:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: '8.0.x' }
+      - name: Tools
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal; rustup default stable
+          dotnet tool install -g vpk --version 1.2.161
+      - name: Version and release key
+        shell: pwsh
+        env:
+          FRESHET_FEED_KEY: ${{ secrets.FRESHET_FEED_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).packages |
+              Where-Object name -eq 'freshet' | Select-Object -ExpandProperty version
+          $tag = "v$version"
+          if (gh release view $tag 2>$null) { throw "$tag already exists" }
+          $public = (Get-Content release/update-key.pub -Raw).Trim()
+          if (-not $env:FRESHET_FEED_KEY) { throw 'FRESHET_FEED_KEY secret is missing' }
+          $derived = cargo run -q --release -p feed-sign -- public
+          if ($derived -ne $public) { throw 'FRESHET_FEED_KEY does not match release/update-key.pub' }
+          "VERSION=$version" >> $env:GITHUB_ENV
+          "TAG=$tag" >> $env:GITHUB_ENV
+          "FRESHET_UPDATE_PUBKEY=$public" >> $env:GITHUB_ENV
+      - name: Tests
+        shell: pwsh
+        run: cargo test --locked -p freshet-core --features net
+      - name: Build
+        shell: pwsh
+        run: cargo build --locked --release -p freshet
+      - name: App folder
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory pub -Force | Out-Null
+          Copy-Item target/release/Freshet.exe pub/
+          Copy-Item LICENSE pub/LICENSE.txt
+          Copy-Item src/Freshet/Assets/Fonts/OFL.txt pub/Pretendard-OFL.txt
+          python -I scripts/rust-notices.py pub/THIRD-PARTY-NOTICES.txt
+      - name: Package
+        shell: pwsh
+        run: |
+          vpk pack --packId BeepLabX.Freshet --packTitle Freshet --packAuthors BeepLabX `
+            --packVersion $env:VERSION --packDir pub --mainExe Freshet.exe --runtime win-x64 `
+            --icon src/Freshet/Assets/Freshet.ico --outputDir releases
+          if ($LASTEXITCODE) { throw 'vpk pack failed' }
+          # Installed copies only: a portable copy would never update itself.
+          Remove-Item releases/*-Portable.zip
+      - name: Sign the update list
+        shell: pwsh
+        env:
+          FRESHET_FEED_KEY: ${{ secrets.FRESHET_FEED_KEY }}
+        run: |
+          cargo run -q --release -p feed-sign -- sign releases/releases.win.json
+          if ($LASTEXITCODE) { throw 'signing failed' }
+          Get-ChildItem releases | ForEach-Object {
+            '{0}  {1}' -f (Get-FileHash $_.FullName).Hash.ToLowerInvariant(), $_.Name
+          } | Set-Content releases/SHA256SUMS.txt
+          Get-ChildItem releases | Format-Table Name, Length
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $flags = if ('${{ inputs.prerelease }}' -eq 'true') { @('--prerelease') } else { @('--latest') }
+          $notes = "Freshet $env:VERSION. Install with BeepLabX.Freshet-win-Setup.exe; later versions update inside the app."
+          gh release create $env:TAG --target $env:GITHUB_SHA --title "Freshet $env:VERSION" --notes $notes @flags (Get-ChildItem releases -File).FullName
