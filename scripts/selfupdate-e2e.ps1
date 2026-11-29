@@ -24,7 +24,7 @@ Copy-Item $Exe "$work/pub/Freshet.exe"
 
 function Pack($version, $out) {
     vpk pack --packId BeepLabX.Freshet --packTitle Freshet --packVersion $version `
-        --packDir "$work/pub" --mainExe Freshet.exe --outputDir $out
+        --packDir "$work/pub" --mainExe Freshet.exe --runtime win-x64 --outputDir $out
     if ($LASTEXITCODE) { throw "vpk pack $version failed" }
 }
 function Sign($feed, $secret) {
@@ -124,7 +124,11 @@ $app = Join-Path $env:LOCALAPPDATA 'BeepLabX.Freshet/current/Freshet.exe'
 if (-not (Test-Path $app)) { throw "not installed at $app" }
 
 $server = Start-Process python -ArgumentList '-m', 'http.server', '8765', '--bind', '127.0.0.1', '--directory', "$work/feeds" -PassThru -WindowStyle Hidden
-Start-Sleep 2
+$deadline = (Get-Date).AddSeconds(60)
+while ($true) {
+    try { Invoke-WebRequest http://127.0.0.1:8765/good/releases.win.json -UseBasicParsing | Out-Null; break }
+    catch { if ((Get-Date) -gt $deadline) { throw 'feed server did not start' }; Start-Sleep 1 }
+}
 
 $failures = @()
 function UpdateTest($feed, $expectCode, $expectCurrent) {
@@ -155,6 +159,10 @@ do {
 } until ($done -or (Get-Date) -gt $deadline)
 Start-Sleep 5
 StopFreshet
+if (-not $done) {
+    $failures += 'the updater did not install the new version within 3 minutes'
+    Get-ChildItem (Join-Path $env:LOCALAPPDATA 'BeepLabX.Freshet') -Recurse -Depth 2 | Format-Table FullName, Length
+}
 
 UpdateTest good 4 $New
 
