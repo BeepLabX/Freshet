@@ -835,3 +835,13 @@ mod list {
         assert!(error.is_some() && *fake.calls.borrow() == 0 && tally.done == 0, "No installer starts when history cannot be saved");
     }
 }
+
+#[test]
+fn fixture_is_what_2_0_writes() {
+    // CI hands this file to the C# 1.x app to check that 1.x still opens it.
+    let fixture = include_str!("../../../tests/fixtures/preferences-2.0.json");
+    let p = Preferences::parse(fixture).unwrap();
+    assert_eq!(p.skipped_versions.len(), 1);
+    assert_eq!(p.install_modes.len(), 1);
+    assert_eq!(p.to_json().trim_end(), fixture.trim_end(), "the fixture matches 2.0's own output");
+}

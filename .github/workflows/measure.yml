@@ -30,6 +30,9 @@ jobs:
       - name: Accessibility tree
         shell: pwsh
         run: ./scripts/uia-dump.ps1 -Exe artifacts/publish/win-x64/Freshet.exe | Tee-Object uia-csharp.txt
+      - name: Going back to 1.x keeps settings written by 2.0
+        shell: pwsh
+        run: ./scripts/compat-1x.ps1 -Exe artifacts/publish/win-x64/Freshet.exe
       - uses: actions/upload-artifact@v4
         with:
           name: csharp
