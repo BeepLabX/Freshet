@@ -202,14 +202,23 @@ try {
     Write-Output "F5: $ms ms"
 
     # The queue on preview data with Notepad in front: taskbar progress, then the notification.
-    Start-Sleep -Seconds 4
+    # The button ignores clicks while the rescan runs, so click until the review opens.
     $go = Named ([Windows.Automation.ControlType]::Button) '선택한 앱 업데이트'
-    if ($go -and $go.Current.IsEnabled) {
+    $start = $null
+    $wait = [Diagnostics.Stopwatch]::StartNew()
+    while ($go -and -not $start -and $wait.Elapsed.TotalSeconds -lt 40) {
+        Start-Sleep -Milliseconds 1500
         $xy = Center $go; $null = [Clicker]::Click($xy[0], $xy[1], $title, 1000)
-        Start-Sleep -Seconds 1
+        Start-Sleep -Milliseconds 800
+        $start = Named ([Windows.Automation.ControlType]::Button) '업데이트 시작'
+    }
+    if ($go) {
+        if (-not $start) {
+            $names = (Find $root ([Windows.Automation.ControlType]::Button) | ForEach-Object { $_.Current.Name }) -join ' | '
+            Write-Output "Buttons seen: $names"
+        }
         $agree = Named ([Windows.Automation.ControlType]::CheckBox) '선택한 패키지와 winget 원본의 사용 조건에 동의합니다.'
         if ($agree) { $xy = Center $agree; $null = [Clicker]::Click($xy[0], $xy[1], $title, 1000) }
-        $start = Named ([Windows.Automation.ControlType]::Button) '업데이트 시작'
         if ($start) {
             $xy = Center $start; $null = [Clicker]::Click($xy[0], $xy[1], $title, 1000)
             $note = Start-Process notepad -PassThru
