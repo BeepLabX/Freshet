@@ -44,6 +44,9 @@ jobs:
       - name: Toolchain
         shell: pwsh
         run: rustup toolchain install stable --profile minimal; rustup default stable; cargo --version
+      - name: Core tests (port of the 1.x self-test)
+        shell: pwsh
+        run: cargo test -p freshet-core
       - name: Build (software renderer)
         shell: pwsh
         run: |

@@ -1,0 +1,122 @@
+//! winget arguments and output interpretation that do not need a process.
+
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use crate::model::Package;
+use crate::table;
+
+#[derive(Debug, Clone, Default)]
+pub struct CommandResult {
+    pub exit_code: i32,
+    pub output: String,
+    pub error: String,
+}
+
+/// winget's "no applicable update" HRESULT.
+pub const UPDATE_NOT_APPLICABLE: i32 = 0x8A15_002Bu32 as i32;
+
+pub fn hex(code: i32) -> String {
+    format!("0x{:08X}", code as u32)
+}
+
+#[derive(Debug)]
+pub struct IncompletePackage;
+
+impl std::fmt::Display for IncompletePackage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("패키지 정보가 불완전합니다. 목록을 새로 조회하세요.")
+    }
+}
+impl std::error::Error for IncompletePackage {}
+
+/// Arguments for updating exactly one package to the version the list showed.
+/// Never `--all`, never a reboot switch.
+pub fn upgrade_arguments(p: &Package, silent: bool) -> Result<Vec<String>, IncompletePackage> {
+    if !table::is_identifier(&p.id) || !table::is_identifier(&p.source) || p.available.trim().is_empty() || p.available.contains('…') {
+        return Err(IncompletePackage);
+    }
+    let mut args: Vec<String> = ["upgrade", "--id", &p.id, "--exact", "--source", &p.source,
+        "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity"]
+        .iter().map(|s| s.to_string()).collect();
+    // The Microsoft Store source always serves its current release; pinning only works for manifest sources.
+    if !table::same_name(&p.source, "msstore") {
+        args.push("--version".into());
+        args.push(p.available.clone());
+    }
+    if silent {
+        args.push("--silent".into());
+    }
+    Ok(args)
+}
+
+pub fn scan_arguments(accept_source: bool) -> Vec<String> {
+    let mut args = vec!["upgrade".to_string(), "--disable-interactivity".to_string()];
+    if accept_source {
+        args.push("--accept-source-agreements".into());
+    }
+    args
+}
+
+pub fn list_arguments(p: &Package) -> Vec<String> {
+    ["list", "--id", &p.id, "--exact", "--source", &p.source, "--disable-interactivity"].iter().map(|s| s.to_string()).collect()
+}
+
+pub fn show_arguments(p: &Package) -> Vec<String> {
+    ["show", "--id", &p.id, "--exact", "--source", &p.source, "--version", &p.available, "--disable-interactivity"].iter().map(|s| s.to_string()).collect()
+}
+
+static KNOWN_EMPTY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)No (available upgrade|installed package)|No applicable upgrade|사용 가능한 업그레이드.*(없|찾)|업그레이드.*(없습니다|찾을 수 없)").unwrap()
+});
+
+#[derive(Debug)]
+pub struct Scan {
+    pub packages: Vec<Package>,
+    pub skipped: usize,
+    pub had_table: bool,
+}
+
+#[derive(Debug)]
+pub struct ScanFailed(pub i32);
+
+impl std::fmt::Display for ScanFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "winget 목록을 읽지 못했습니다 ({}). 실행 로그에서 원본 약관 또는 네트워크 오류를 확인하세요.", hex(self.0))
+    }
+}
+impl std::error::Error for ScanFailed {}
+
+/// Turns `winget upgrade` output into packages. An error or a missing table is a
+/// failure unless winget said in words that nothing needs updating.
+pub fn interpret_scan(result: &CommandResult) -> Result<Scan, ScanFailed> {
+    let parsed = table::upgrades(&result.output);
+    let known_empty = result.exit_code == UPDATE_NOT_APPLICABLE || (result.exit_code == 0 && KNOWN_EMPTY.is_match(&result.output));
+    if (result.exit_code != 0 || !parsed.had_table) && !known_empty {
+        return Err(ScanFailed(result.exit_code));
+    }
+    Ok(Scan { packages: parsed.packages, skipped: parsed.skipped, had_table: parsed.had_table })
+}
+
+/// The installed version from `winget list --id X --exact`, or "" when not shown.
+pub fn installed_version(p: &Package, result: &CommandResult) -> String {
+    if result.exit_code != 0 {
+        return String::new();
+    }
+    table::parse(&result.output, 3)
+        .0
+        .into_iter()
+        .find(|c| table::same_name(&c[1], &p.id))
+        .map(|c| c[2].clone())
+        .unwrap_or_default()
+}
+
+static RESTART: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)업그레이드를 완료하려면 (?:애플리케이션|앱)을 다시 시작|restart (?:the |this )?application to complete|restart (?:the |this )?app to complete").unwrap()
+});
+
+/// winget's message that an MSIX update waits for the running app to restart.
+pub fn requires_app_restart(text: &str) -> bool {
+    RESTART.is_match(text)
+}

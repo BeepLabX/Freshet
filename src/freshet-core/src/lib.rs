@@ -1,0 +1,13 @@
+//! Freshet's platform-neutral core, ported from the C# 1.x app.
+
+pub mod engine;
+pub mod model;
+pub mod progress;
+pub mod sizes;
+pub mod storage;
+pub mod table;
+pub mod version;
+pub mod winget;
+
+#[cfg(test)]
+mod tests;
