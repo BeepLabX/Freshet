@@ -51,7 +51,8 @@ jobs:
           $version = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).packages |
               Where-Object name -eq 'freshet' | Select-Object -ExpandProperty version
           $tag = "v$version"
-          if (gh release view $tag 2>$null) { throw "$tag already exists" }
+          # A dry run only rehearses; the tag check matters when publishing.
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and (gh release view $tag 2>$null)) { throw "$tag already exists" }
           $public = (Get-Content release/update-key.pub -Raw).Trim()
           if (-not $env:FRESHET_FEED_KEY) { throw 'FRESHET_FEED_KEY secret is missing' }
           $derived = cargo run -q --release -p feed-sign -- public
@@ -80,8 +81,13 @@ jobs:
             --packVersion $env:VERSION --packDir pub --mainExe Freshet.exe --runtime win-x64 `
             --icon src/Freshet/Assets/Freshet.ico --outputDir releases
           if ($LASTEXITCODE) { throw 'vpk pack failed' }
-          # Installed copies only: a portable copy would never update itself.
-          Remove-Item releases/*-Portable.zip
+          # Publish only what installing and updating use. The app reads releases.win.json
+          # (and its .sig) and downloads the full package; RELEASES and assets.win.json are
+          # for older Velopack clients, and a portable copy would never update itself.
+          $keep = 'BeepLabX.Freshet-win-Setup.exe', "BeepLabX.Freshet-$env:VERSION-full.nupkg", 'releases.win.json'
+          Get-ChildItem releases | Where-Object Name -notin $keep | Remove-Item
+          $have = @(Get-ChildItem releases).Name
+          if (Compare-Object $keep $have) { throw "unexpected release files: $($have -join ', ')" }
       - name: Sign the update list
         shell: pwsh
         env:
@@ -89,9 +95,6 @@ jobs:
         run: |
           cargo run -q --release -p feed-sign -- sign releases/releases.win.json
           if ($LASTEXITCODE) { throw 'signing failed' }
-          Get-ChildItem releases | ForEach-Object {
-            '{0}  {1}' -f (Get-FileHash $_.FullName).Hash.ToLowerInvariant(), $_.Name
-          } | Set-Content releases/SHA256SUMS.txt
           Get-ChildItem releases | Format-Table Name, Length
       - name: Publish
         if: github.event_name == 'workflow_dispatch'
@@ -103,7 +106,10 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$PRERELEASE" = true ]; then flag=--prerelease; else flag=--latest; fi
-          notes="Freshet $VERSION. Install with BeepLabX.Freshet-win-Setup.exe; later versions update inside the app."
+          # Hashes go in the release text rather than in a file of their own.
+          sums=$(cd releases && sha256sum -- *)
+          echo "$sums"
+          notes=$(printf 'Freshet %s. Install with BeepLabX.Freshet-win-Setup.exe; later versions update inside the app.\n\nSHA-256:\n```\n%s\n```\n' "$VERSION" "$sums")
           files=(releases/*)
           printf '%s\n' "${files[@]}"
           gh release create "$TAG" --target "$GITHUB_SHA" --title "Freshet $VERSION" --notes "$notes" "$flag" "${files[@]}"

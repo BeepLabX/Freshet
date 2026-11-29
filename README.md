@@ -10,7 +10,7 @@ winget으로 Windows 앱을 골라서 업데이트하고, 실제로 적용됐는
 
 Windows 10/11 x64와 [winget](https://learn.microsoft.com/windows/package-manager/winget/)이 필요합니다. [Releases](../../releases)에서 `BeepLabX.Freshet-win-Setup.exe`를 받아 실행합니다. 관리자 권한 없이 현재 사용자 계정에 설치되며(`%LOCALAPPDATA%\BeepLabX.Freshet`), 시작 메뉴와 바탕 화면에 바로 가기가 생깁니다.
 
-설치 파일에는 코드 서명이 없어 처음 실행할 때 SmartScreen 경고가 나타날 수 있습니다. 배포 페이지의 `SHA256SUMS.txt`로 파일을 확인하세요. 관리자 권한이 필요한 앱 설치 프로그램은 패키지마다 사용자 계정 컨트롤(UAC) 확인 창을 표시할 수 있습니다.
+설치 파일에는 코드 서명이 없어 처음 실행할 때 SmartScreen 경고가 나타날 수 있습니다. 배포 페이지 설명에 적힌 SHA-256으로 파일을 확인할 수 있습니다. 관리자 권한이 필요한 앱 설치 프로그램은 패키지마다 사용자 계정 컨트롤(UAC) 확인 창을 표시할 수 있습니다.
 
 1.x를 쓰던 경우 2.0을 설치한 뒤 기존 ZIP 폴더를 지우면 됩니다. 설정·보류·숨김·이력은 같은 데이터 폴더를 쓰므로 그대로 이어집니다.
 

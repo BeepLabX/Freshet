@@ -40,6 +40,9 @@ function Sign($feed, $secret) {
 
 Pack $Old "$work/old"
 Pack $New "$work/new"
+# The feed holds exactly what a release publishes (see release.yml), so updating must
+# work without Velopack's legacy RELEASES and assets.win.json files.
+Get-ChildItem "$work/new" | Where-Object Name -notin 'BeepLabX.Freshet-win-Setup.exe', "BeepLabX.Freshet-$New-full.nupkg", 'releases.win.json' | Remove-Item
 Get-ChildItem "$work/new" | Format-Table Name, Length
 
 # Feeds: the genuine one and four that must be refused.
