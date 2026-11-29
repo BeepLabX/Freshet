@@ -266,6 +266,28 @@ fn running_apps_by_install_folder() {
     assert_eq!(running(&[pkg("Git", "Git.Git"), pkg("Notion", "Notion.Notion"), pkg("Other", "X.Y")], &apps, &processes), [true, false, false], "A process under the folder counts; a sibling folder with a longer name does not");
 }
 
+#[cfg(feature = "net")]
+#[test]
+fn update_feed_signature() {
+    use crate::feed::{FeedError, to_hex, verify};
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    let pair = Ed25519KeyPair::from_seed_unchecked(&[7u8; 32]).unwrap();
+    let public = to_hex(pair.public_key().as_ref());
+    let feed = br#"{"Assets":[{"PackageId":"BeepLabX.Freshet","Version":"2.0.1","Type":"Full","FileName":"BeepLabX.Freshet-2.0.1-full.nupkg","SHA256":"ab"}]}"#;
+    let sig = to_hex(pair.sign(feed).as_ref());
+    assert_eq!(verify(feed, &sig, Some(&public)), Ok(()));
+    assert_eq!(verify(feed, &format!("{sig}\n"), Some(&public)), Ok(()), "A trailing newline in the .sig file is fine");
+    let mut tampered = feed.to_vec();
+    tampered[60] ^= 1;
+    assert_eq!(verify(&tampered, &sig, Some(&public)), Err(FeedError::BadSignature), "A changed feed is refused");
+    let other = Ed25519KeyPair::from_seed_unchecked(&[8u8; 32]).unwrap();
+    assert_eq!(verify(feed, &to_hex(other.sign(feed).as_ref()), Some(&public)), Err(FeedError::BadSignature), "Another key's signature is refused");
+    assert_eq!(verify(feed, "zz", Some(&public)), Err(FeedError::Malformed));
+    assert_eq!(verify(feed, "", Some(&public)), Err(FeedError::Malformed), "A missing signature is refused");
+    assert_eq!(verify(feed, &sig, None), Err(FeedError::NoKey), "A build without a key never trusts a feed");
+    assert_eq!(verify(feed, &sig, Some("1234")), Err(FeedError::NoKey));
+}
+
 #[test]
 fn scan_logs_pruned_newest_kept() {
     let dir = tempfile::tempdir().unwrap();

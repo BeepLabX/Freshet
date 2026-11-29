@@ -7,6 +7,7 @@ mod icons;
 mod platform;
 mod preview;
 mod running;
+mod selfupdate;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -47,10 +48,15 @@ fn apply_look(ui: &AppWindow, theme_arg: Option<&str>) -> bool {
 }
 
 fn main() {
+    selfupdate::startup();
     let args: Vec<String> = std::env::args().collect();
     // `--preview` shows the real window over sample data in a throwaway folder;
     // it never runs winget.
     let preview = args.iter().any(|a| a == "--preview");
+    #[cfg(feature = "verify")]
+    if args.iter().any(|a| a == "--update-test") {
+        std::process::exit(update_test());
+    }
 
     let _instance = if preview {
         None
@@ -139,4 +145,42 @@ fn snapshot(ui: &AppWindow, path: &str) -> Result<(), Box<dyn std::error::Error>
     enc.set_depth(png::BitDepth::Eight);
     enc.write_header()?.write_image_data(buf.as_bytes())?;
     Ok(())
+}
+
+/// CI check of the self-update path on a throwaway install: no window, prints
+/// each step and applies the update the feed offers.
+#[cfg(feature = "verify")]
+fn update_test() -> i32 {
+    let Some(updater) = selfupdate::Updater::new() else {
+        println!("update-test: not installed or no release key");
+        return 3;
+    };
+    println!("update-test: current {}", updater.current());
+    let info = match updater.check() {
+        Ok(Some(info)) => info,
+        Ok(None) => {
+            println!("update-test: no update");
+            return 4;
+        }
+        Err(e) => {
+            println!("update-test: check failed: {e}");
+            return 5;
+        }
+    };
+    println!("update-test: offer {}", selfupdate::version(&info));
+    let (tx, _rx) = std::sync::mpsc::channel();
+    if let Err(e) = updater.download(&info, tx) {
+        println!("update-test: download failed: {e}");
+        return 6;
+    }
+    match updater.apply_after_exit(&info) {
+        Ok(()) => {
+            println!("update-test: applying after exit");
+            0
+        }
+        Err(e) => {
+            println!("update-test: apply failed: {e}");
+            7
+        }
+    }
 }

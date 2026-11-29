@@ -1,0 +1,11 @@
+[package]
+name = "feed-sign"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Release tooling only: signs the self-update feed. Never shipped.
+[dependencies]
+ring = "0.17"
+freshet-core = { path = "../../src/freshet-core" }

@@ -10,7 +10,7 @@ publish.workspace = true
 [features]
 # The real HTTP client for size estimates. Off only to type-check on hosts without a C toolchain for the target.
 default = ["net"]
-net = ["dep:ureq"]
+net = ["dep:ureq", "dep:ring"]
 
 [dependencies]
 regex = { version = "1.13", default-features = false, features = ["std", "unicode-perl", "unicode-case", "unicode-gencat"] }
@@ -21,6 +21,8 @@ uuid = { version = "1.29", features = ["v4"] }
 unicode-general-category = "1.1"
 url = "2.5.9"
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls", "platform-verifier"], optional = true }
+# Ed25519 check of the self-update feed; already in the tree through rustls.
+ring = { version = "0.17", optional = true }
 
 [dev-dependencies]
 tempfile = "3"

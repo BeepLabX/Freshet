@@ -1,6 +1,8 @@
 //! Freshet's platform-neutral core, ported from the C# 1.x app.
 
 pub mod engine;
+#[cfg(feature = "net")]
+pub mod feed;
 pub mod icons;
 pub mod list;
 pub mod metadata;

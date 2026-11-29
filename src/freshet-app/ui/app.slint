@@ -645,6 +645,7 @@ export component AppWindow inherits Window {
     in property <bool> upgrading;
     in property <string> status-text: "준비되었습니다";
     in property <string> self-update-version;
+    in property <bool> self-update-busy;
     in-out property <int> page: 0;
 
     callback self-update();
@@ -683,7 +684,7 @@ export component AppWindow inherits Window {
                         padding: 14px; spacing: 8px;
                         Text { text: "Freshet " + root.self-update-version; font-weight: 700; color: Theme.accent-text; }
                         Text { text: "설정과 이력은 그대로 유지됩니다."; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
-                        Button { small: true; primary: true; text: "업데이트 후 다시 시작"; enabled: !root.upgrading; clicked => { root.self-update(); } }
+                        Button { small: true; primary: true; text: root.self-update-busy ? "내려받는 중…" : "업데이트 후 다시 시작"; enabled: !root.upgrading && !root.self-update-busy; clicked => { root.self-update(); } }
                     }
                 }
                 Rectangle { height: 10px; }

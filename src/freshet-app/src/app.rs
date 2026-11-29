@@ -19,6 +19,7 @@ use freshet_core::storage::{self, Storage};
 use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 
 use crate::backend::Backend;
+use crate::selfupdate::{self, Info, Updater};
 use crate::platform;
 use crate::{AppWindow, Dialog, HiddenRow, History, HistoryRow, Hidden, Review, ReviewRow, Settings, Theme, UpdateRow, Updates};
 
@@ -99,6 +100,11 @@ pub struct App {
     notes_busy: bool,
     /// The review's running-app check hasn't come back yet.
     checking: bool,
+    updater: Option<Arc<Updater>>,
+    /// A newer Freshet the feed offers, once checked.
+    offer: Option<Arc<Info>>,
+    self_updating: bool,
+    _update_timer: slint::Timer,
     _log_timer: slint::Timer,
 }
 
@@ -159,6 +165,10 @@ impl App {
             history_shown: Vec::new(),
             notes_busy: false,
             checking: false,
+            updater: None,
+            offer: None,
+            self_updating: false,
+            _update_timer: slint::Timer::default(),
             _log_timer: log_timer,
         };
         APP.with(|cell| *cell.borrow_mut() = Some(app));
@@ -183,7 +193,92 @@ impl App {
             if a.prefs.scan_on_launch || a.options.preview {
                 a.scan(false);
             }
+            if !a.options.preview {
+                a.start_update_checks();
+            }
         });
+    }
+
+    // ---- Freshet's own updates ----
+
+    /// Checks now and every six hours while the window is open.
+    fn start_update_checks(&mut self) {
+        let lifetime = self.lifetime.clone();
+        std::thread::spawn(move || {
+            let Some(updater) = Updater::new() else { return };
+            if !lifetime.load(Ordering::Relaxed) {
+                let updater = Arc::new(updater);
+                post(move |a| {
+                    a.updater = Some(updater);
+                    a.check_for_update();
+                    a._update_timer.start(slint::TimerMode::Repeated, Duration::from_secs(6 * 3600), || {
+                        with_app(|a| a.check_for_update());
+                    });
+                });
+            }
+        });
+    }
+
+    fn check_for_update(&mut self) {
+        let Some(updater) = self.updater.clone().filter(|_| !self.self_updating) else { return };
+        std::thread::spawn(move || {
+            // A failed check stays quiet: the next one retries.
+            if let Ok(found) = updater.check() {
+                post(move |a| {
+                    if !a.self_updating {
+                        a.ui.set_self_update_version(s(found.as_ref().map(selfupdate::version).unwrap_or_default()));
+                        a.offer = found.map(Arc::new);
+                    }
+                });
+            }
+        });
+    }
+
+    fn self_update(&mut self) {
+        if self.options.preview {
+            return self.show_dialog("Freshet 업데이트", "미리보기에서는 Freshet을 업데이트하지 않습니다.", "확인", "", None);
+        }
+        if self.upgrading || self.self_updating {
+            return;
+        }
+        let (Some(updater), Some(info)) = (self.updater.clone(), self.offer.clone()) else { return };
+        self.self_updating = true;
+        self.ui.set_self_update_busy(true);
+        let version = selfupdate::version(&info);
+        self.ui.set_status_text(s(format!("Freshet {version}을 내려받고 있습니다…")));
+        let lifetime = self.lifetime.clone();
+        std::thread::spawn(move || {
+            let (tx, rx) = std::sync::mpsc::channel::<i16>();
+            let watcher = std::thread::spawn(move || {
+                for p in rx {
+                    post(move |a| a.ui.set_status_text(s(format!("Freshet 업데이트를 내려받고 있습니다… {p}%"))));
+                }
+            });
+            let result = updater.download(&info, tx).and_then(|()| {
+                // Closed meanwhile: keep the download, apply on a later start.
+                if lifetime.load(Ordering::Relaxed) { Err("창이 닫혔습니다.".into()) } else { updater.apply_after_exit(&info) }
+            });
+            let _ = watcher.join();
+            post(move |a| a.self_update_done(result));
+        });
+    }
+
+    fn self_update_done(&mut self, result: Result<(), String>) {
+        match result {
+            Ok(()) => {
+                // The updater waits for this process to exit, then swaps and restarts.
+                self.ui.set_status_text(s("Freshet을 다시 시작합니다…"));
+                self.lifetime.store(true, Ordering::Relaxed);
+                self.cancel_metadata(false);
+                let _ = slint::quit_event_loop();
+            }
+            Err(e) => {
+                self.self_updating = false;
+                self.ui.set_self_update_busy(false);
+                self.ui.set_status_text(s("Freshet 업데이트를 마치지 못했습니다."));
+                self.show_dialog("Freshet 업데이트", &format!("업데이트를 마치지 못했습니다. 지금 버전을 계속 사용할 수 있고, 설정과 이력은 그대로입니다.\n\n{e}"), "확인", "", None);
+            }
+        }
     }
 
     #[cfg(feature = "verify")]
@@ -205,6 +300,7 @@ impl App {
                 a.history_detail(0);
             }
             "notes" => a.row_action(0, 3),
+            "selfupdate" => a.ui.set_self_update_version(s("2.0.1")),
             "aside" => {
                 // Filter down to the held and skipped rows, which sit below the fold.
                 let ids: Vec<String> = a.list.rows.iter().filter(|r| r.set_aside()).map(|r| r.package.id.clone()).collect();
@@ -1156,6 +1252,8 @@ fn connect(ui: &AppWindow) {
     ui.global::<Review>().on_done(|ok| {
         with_app(|a| a.review_done(ok));
     });
-    ui.on_self_update(|| {});
+    ui.on_self_update(|| {
+        with_app(|a| a.self_update());
+    });
     ui.window().on_close_requested(|| with_app(|a| a.close_requested()).unwrap_or(slint::CloseRequestResponse::HideWindow));
 }
