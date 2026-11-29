@@ -74,7 +74,8 @@ impl Preview {
             h.finished = Some(h.started + chrono::Duration::minutes(2));
             h.outcome = outcome.into();
             h.after = if outcome == "success" { p.available.clone() } else { p.installed.clone() };
-            h.exit_code = Some(if outcome == "failed" { -1978335189 } else { 0 });
+            // 0x8A150101: the app was running.
+            h.exit_code = Some(if outcome == "failed" { -1978334975 } else { 0 });
             h.detail = "미리보기 데이터입니다.".into();
             let _ = storage.save_entry(&h);
         }

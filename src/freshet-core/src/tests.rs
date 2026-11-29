@@ -738,8 +738,10 @@ mod list {
 
         let failed = HistoryEntry { id: "B".into(), source: "winget".into(), before: "1".into(), target: "2".into(), outcome: "failed".into(), ..Default::default() };
         let mut list = UpdateList::from_scan(vec![package("A", "winget"), package("B", "winget")], &prefs, &[failed]);
-        assert_eq!(list.failed_count(""), 1);
-        assert_eq!(list.select_failed(""), 1);
+        assert_eq!(list.failed_count("", None), 1);
+        assert_eq!(list.failed_count("", Some(&["A".into()])), 0, "A failure from before the last run is left out when the run is named");
+        assert_eq!(list.failed_count("", Some(&["b".into()])), 1);
+        assert_eq!(list.select_failed("", None), 1);
         assert_eq!(list.selected(), [1], "Retry selects only the failed rows");
     }
 
@@ -844,4 +846,16 @@ fn fixture_is_what_2_0_writes() {
     assert_eq!(p.skipped_versions.len(), 1);
     assert_eq!(p.install_modes.len(), 1);
     assert_eq!(p.to_json().trim_end(), fixture.trim_end(), "the fixture matches 2.0's own output");
+}
+
+#[test]
+fn failure_reasons() {
+    let running = HistoryEntry { outcome: "failed".into(), exit_code: Some(0x8A150101u32 as i32), ..Default::default() };
+    assert_eq!(running.outcome_line(), "실패 · 앱이 실행 중");
+    assert_eq!(running.failure().unwrap().next, "앱을 완전히 닫고 다시 시도하세요.");
+    let unknown = HistoryEntry { outcome: "failed".into(), exit_code: Some(1603), ..Default::default() };
+    assert_eq!(unknown.outcome_line(), "실패", "An unknown code shows no guessed reason");
+    assert!(unknown.failure().unwrap().next.contains("원본 로그"));
+    let done = HistoryEntry { outcome: "success".into(), exit_code: Some(0x8A150101u32 as i32), ..Default::default() };
+    assert!(done.failure().is_none() && done.outcome_line() == "완료 · 버전 확인", "Only failures get a reason");
 }

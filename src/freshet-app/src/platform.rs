@@ -52,6 +52,24 @@ pub fn alert(text: &str) {
     eprintln!("{text}");
 }
 
+#[cfg(not(windows))]
+pub fn taskbar_progress(_: &slint::Window, _: Option<(u64, u64)>) {}
+
+#[cfg(not(windows))]
+pub fn notify(_: &slint::Window, _: &str, _: &str) -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn clear_notification(_: &slint::Window) {}
+
+/// Flashes the taskbar button when the window isn't the active one.
+pub fn attention(window: &slint::Window) {
+    use slint::winit_030::WinitWindowAccessor;
+    use slint::winit_030::winit::window::UserAttentionType;
+    window.with_winit_window(|w| w.request_user_attention(Some(UserAttentionType::Informational)));
+}
+
 #[cfg(windows)]
 mod win {
     use super::*;
@@ -242,7 +260,74 @@ mod win {
             }
         });
     }
+
+    /// The run's progress on the taskbar button; `None` clears it.
+    pub fn taskbar_progress(window: &slint::Window, progress: Option<(u64, u64)>) {
+        use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+        use windows::Win32::UI::Shell::{ITaskbarList3, TBPF_NOPROGRESS, TBPF_NORMAL, TaskbarList};
+        let Some(hwnd) = hwnd(window) else { return };
+        unsafe {
+            // winit has already set up COM on this thread.
+            let Ok(list) = CoCreateInstance::<_, ITaskbarList3>(&TaskbarList, None, CLSCTX_INPROC_SERVER) else { return };
+            if list.HrInit().is_err() {
+                return;
+            }
+            let _ = match progress {
+                Some((done, total)) => list.SetProgressState(hwnd, TBPF_NORMAL).and_then(|_| list.SetProgressValue(hwnd, done, total.max(1))),
+                None => list.SetProgressState(hwnd, TBPF_NOPROGRESS),
+            };
+        }
+    }
+
+    const TRAY_ID: u32 = 1;
+
+    fn fill(dst: &mut [u16], text: &str) {
+        for (d, c) in dst.iter_mut().zip(text.encode_utf16().take(dst.len() - 1)) {
+            *d = c;
+        }
+    }
+
+    /// A Windows notification, shown only while another window is in front.
+    /// It needs a notification-area icon; `clear_notification` takes it away.
+    pub fn notify(window: &slint::Window, title: &str, text: &str) -> bool {
+        use windows::Win32::Foundation::HINSTANCE;
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::Shell::{NIF_ICON, NIF_INFO, NIF_TIP, NIIF_USER, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW};
+        use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, LoadIconW};
+        let Some(hwnd) = hwnd(window) else { return false };
+        if unsafe { GetForegroundWindow() } == hwnd {
+            return false;
+        }
+        let Ok(module) = (unsafe { GetModuleHandleW(None) }) else { return false };
+        // The exe's own icon (resource 1, see build.rs).
+        let icon = unsafe { LoadIconW(Some(HINSTANCE(module.0)), windows::core::PCWSTR(1 as *const u16)) }.unwrap_or_default();
+        let mut data = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: TRAY_ID,
+            uFlags: NIF_ICON | NIF_TIP | NIF_INFO,
+            hIcon: icon,
+            dwInfoFlags: NIIF_USER,
+            ..Default::default()
+        };
+        fill(&mut data.szTip, "Freshet");
+        fill(&mut data.szInfoTitle, title);
+        fill(&mut data.szInfo, text);
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_DELETE, &data);
+            Shell_NotifyIconW(NIM_ADD, &data).as_bool()
+        }
+    }
+
+    pub fn clear_notification(window: &slint::Window) {
+        use windows::Win32::UI::Shell::{NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW};
+        let Some(hwnd) = hwnd(window) else { return };
+        let data = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: hwnd, uID: TRAY_ID, ..Default::default() };
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_DELETE, &data);
+        }
+    }
 }
 
 #[cfg(windows)]
-pub use win::{alert, computer_name, open, save_file_dialog, single_instance, style_title_bar, system_look};
+pub use win::{alert, clear_notification, computer_name, notify, open, save_file_dialog, single_instance, style_title_bar, system_look, taskbar_progress};
