@@ -6,6 +6,7 @@ mod backend;
 mod icons;
 mod platform;
 mod preview;
+mod running;
 
 use std::sync::Arc;
 use std::time::Duration;

@@ -6,7 +6,7 @@ use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::engine::{self, Commands, Hooks};
-use crate::model::{HiddenPackage, HistoryEntry, Package, Preferences, Tone};
+use crate::model::{HiddenPackage, HistoryEntry, InstallChoice, InstallUi, Package, Preferences, SkippedVersion, Tone};
 use crate::sizes::{self, SizeState};
 use crate::storage::Storage;
 use crate::table::same_name;
@@ -21,6 +21,8 @@ pub struct Row {
     pub selected: bool,
     pub hidden: bool,
     pub excluded: bool,
+    /// The user skipped this available version.
+    pub skipped: bool,
     pub status: String,
     pub tone: Tone,
     pub size: SizeState,
@@ -29,7 +31,12 @@ pub struct Row {
 
 impl Row {
     pub fn can_select(&self) -> bool {
-        !self.excluded && !self.hidden
+        !self.excluded && !self.hidden && !self.skipped
+    }
+
+    /// Held and skipped rows sit at the end and can't be selected.
+    pub fn set_aside(&self) -> bool {
+        self.excluded || self.skipped
     }
 
     pub fn set_status(&mut self, text: &str, tone: Tone) {
@@ -43,9 +50,23 @@ impl Row {
 
     fn set_held(&mut self, held: bool) {
         self.excluded = held;
-        if held {
+        self.show_state();
+    }
+
+    fn set_skipped(&mut self, skipped: bool) {
+        self.skipped = skipped;
+        self.show_state();
+    }
+
+    fn show_state(&mut self) {
+        if self.set_aside() {
             self.selected = false;
+        }
+        if self.excluded {
             self.set_status("보류됨", Tone::Muted);
+        } else if self.skipped {
+            let text = format!("{} 건너뜀", self.package.available);
+            self.set_status(&text, Tone::Muted);
         } else {
             self.set_status("업데이트 가능", Tone::Success);
         }
@@ -89,9 +110,9 @@ impl UpdateList {
             .into_iter()
             .enumerate()
             .map(|(order, package)| {
-                let mut row = Row { hidden: is_hidden(prefs, &package), excluded: false, selected: false, order, status: String::new(), tone: Tone::Success, size: SizeState::Pending, size_note: SIZE_PENDING_NOTE.into(), package };
+                let mut row = Row { hidden: is_hidden(prefs, &package), excluded: false, skipped: prefs.is_skipped(&package), selected: false, order, status: String::new(), tone: Tone::Success, size: SizeState::Pending, size_note: SIZE_PENDING_NOTE.into(), package };
                 row.set_held(held(prefs, &row.package));
-                if !row.excluded {
+                if !row.set_aside() {
                     // History is newest first; only the latest attempt for this package counts.
                     let p = &row.package;
                     if let Some(last) = history.iter().find(|h| same_name(&h.id, &p.id) && same_name(&h.source, &p.source))
@@ -117,7 +138,7 @@ impl UpdateList {
                 !r.hidden && (query.is_empty() || r.package.name.to_lowercase().contains(&query) || r.package.id.to_lowercase().contains(&query))
             })
             .collect();
-        shown.sort_by_key(|&i| (self.rows[i].excluded, self.rows[i].order));
+        shown.sort_by_key(|&i| (self.rows[i].set_aside(), self.rows[i].order));
         shown
     }
 
@@ -173,6 +194,46 @@ impl UpdateList {
         })?;
         self.rows[i].set_held(hold);
         Ok(())
+    }
+
+    /// Skips this row's available version, or takes the skip back.
+    pub fn toggle_skip(&mut self, i: usize, prefs: &mut Preferences, save: &mut dyn FnMut(&Preferences) -> io::Result<()>) -> io::Result<()> {
+        let row = &self.rows[i];
+        let key = row.package.hold_key();
+        let version = row.package.available.clone();
+        let skip = !row.skipped;
+        save_or_restore(prefs, save, |p| {
+            p.skipped_versions.retain(|s| !same_name(&s.key, &key));
+            if skip {
+                p.skipped_versions.push(SkippedVersion { key: key.clone(), version });
+            }
+        })?;
+        self.rows[i].set_skipped(skip);
+        Ok(())
+    }
+
+    /// Selects the visible rows whose last attempt failed, so they can be tried again.
+    pub fn select_failed(&mut self, query: &str) -> usize {
+        let failed: Vec<usize> = self.visible(query).into_iter().filter(|&i| self.rows[i].tone == Tone::Danger && self.rows[i].can_select()).collect();
+        for &i in &failed {
+            self.rows[i].selected = true;
+        }
+        failed.len()
+    }
+
+    pub fn failed_count(&self, query: &str) -> usize {
+        self.visible(query).into_iter().filter(|&i| self.rows[i].tone == Tone::Danger && self.rows[i].can_select()).count()
+    }
+
+    /// Saves a per-app installer choice: `None` follows the global setting.
+    pub fn set_install_choice(&self, i: usize, mode: Option<&str>, prefs: &mut Preferences, save: &mut dyn FnMut(&Preferences) -> io::Result<()>) -> io::Result<()> {
+        let key = self.rows[i].package.hold_key();
+        save_or_restore(prefs, save, |p| {
+            p.install_modes.retain(|c| !same_name(&c.key, &key));
+            if let Some(m) = mode {
+                p.install_modes.push(InstallChoice { key: key.clone(), mode: m.into() });
+            }
+        })
     }
 
     pub fn hide(&mut self, i: usize, prefs: &mut Preferences, save: &mut dyn FnMut(&Preferences) -> io::Result<()>) -> io::Result<()> {
@@ -259,7 +320,7 @@ pub enum QueueEvent<'a> {
 /// Runs the queue one package at a time. `stop` ends it after the current
 /// package; an installer that has started is never interrupted. An error
 /// writing history stops the queue and is returned with the tally.
-pub fn run_queue(storage: &Storage, commands: &dyn Commands, queue: &[Package], silent: bool, stop: &AtomicBool, delay: &dyn Fn(), events: &mut dyn FnMut(QueueEvent)) -> (Tally, Option<String>) {
+pub fn run_queue(storage: &Storage, commands: &dyn Commands, queue: &[Package], ui: &dyn Fn(&Package) -> InstallUi, stop: &AtomicBool, delay: &dyn Fn(), events: &mut dyn FnMut(QueueEvent)) -> (Tally, Option<String>) {
     let mut tally = Tally { total: queue.len(), ..Default::default() };
     for (i, p) in queue.iter().enumerate() {
         if stop.load(Ordering::Relaxed) {
@@ -267,7 +328,7 @@ pub fn run_queue(storage: &Storage, commands: &dyn Commands, queue: &[Package], 
         }
         events(QueueEvent::Next(i));
         let events = std::cell::RefCell::new(&mut *events);
-        let result = engine::execute(storage, commands, p, silent, Hooks {
+        let result = engine::execute(storage, commands, p, ui(p), Hooks {
             started: &mut |h| (events.borrow_mut())(QueueEvent::Started(h)),
             progress: &mut |t| (events.borrow_mut())(QueueEvent::Progress(t)),
             verifying: &mut || (events.borrow_mut())(QueueEvent::Verifying),

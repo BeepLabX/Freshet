@@ -50,6 +50,9 @@ fn icon(bgra: Vec<u8>) -> Icon {
 
 const SIZE: i32 = 32;
 
+#[cfg(windows)]
+pub use sys::value as registry_value;
+
 #[cfg(not(windows))]
 mod sys {
     use super::InstalledIcon;
@@ -90,7 +93,7 @@ mod sys {
         std::env::var(name).ok()
     }
 
-    fn value(key: HKEY, sub: &[u16], name: PCWSTR) -> Option<String> {
+    pub fn value(key: HKEY, sub: &[u16], name: PCWSTR) -> Option<String> {
         let mut buffer = vec![0u16; 2048];
         let mut size = (buffer.len() * 2) as u32;
         let ok = unsafe { RegGetValueW(key, PCWSTR(sub.as_ptr()), name, RRF_RT_REG_SZ, None, Some(buffer.as_mut_ptr().cast()), Some(&mut size)) } == ERROR_SUCCESS;

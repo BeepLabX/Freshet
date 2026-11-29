@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use chrono::Local;
 use freshet_core::list::{QueueEvent, Tally, UpdateList, run_queue};
-use freshet_core::model::{HistoryEntry, Preferences, Tone};
+use freshet_core::model::{HistoryEntry, InstallUi, Preferences, Tone};
 use freshet_core::progress::UpdateProgress;
 use freshet_core::sizes::SizeState;
 use freshet_core::storage::{self, Storage};
@@ -94,6 +94,11 @@ pub struct App {
     log_dirty: bool,
     dialog: Option<Action>,
     review: Option<Vec<usize>>,
+    /// Which history entries the search shows, in order.
+    history_shown: Vec<usize>,
+    notes_busy: bool,
+    /// The review's running-app check hasn't come back yet.
+    checking: bool,
     _log_timer: slint::Timer,
 }
 
@@ -151,6 +156,9 @@ impl App {
             log_dirty: false,
             dialog: None,
             review: None,
+            history_shown: Vec::new(),
+            notes_busy: false,
+            checking: false,
             _log_timer: log_timer,
         };
         APP.with(|cell| *cell.borrow_mut() = Some(app));
@@ -180,7 +188,7 @@ impl App {
 
     #[cfg(feature = "verify")]
     pub fn is_idle() -> bool {
-        with_app(|a| !a.busy && !a.upgrading && a.meta.is_none()).unwrap_or(false)
+        with_app(|a| !a.busy && !a.upgrading && a.meta.is_none() && !a.notes_busy && !a.checking).unwrap_or(false)
     }
 
     /// Screenshot runs only: presses through one flow as a user would.
@@ -195,6 +203,21 @@ impl App {
             "detail" => {
                 a.ui.set_page(1);
                 a.history_detail(0);
+            }
+            "notes" => a.row_action(0, 3),
+            "aside" => {
+                // Filter down to the held and skipped rows, which sit below the fold.
+                let ids: Vec<String> = a.list.rows.iter().filter(|r| r.set_aside()).map(|r| r.package.id.clone()).collect();
+                if let Some(common) = ids.first() {
+                    let word = common.split('.').next().unwrap_or_default().to_string();
+                    a.ui.global::<Updates>().set_query(s(word));
+                    a.render_list();
+                }
+            }
+            "search" => {
+                a.ui.set_page(1);
+                a.ui.global::<History>().set_query(s("실패"));
+                a.render_history();
             }
             _ => {}
         });
@@ -253,6 +276,13 @@ impl App {
             status_kind: tone_kind(r.tone),
             selected: r.selected,
             held: r.excluded,
+            skipped: r.skipped,
+            aside: r.set_aside(),
+            install_mode: match self.prefs.install_choice(p) {
+                Some("silent") => 1,
+                Some("interactive") => 2,
+                _ => 0,
+            },
             can_select: r.can_select(),
             icon: icon.map(|(img, _)| img.clone()).unwrap_or_default(),
             has_icon: icon.is_some(),
@@ -305,6 +335,7 @@ impl App {
             Some(true) => 1,
             None => 2,
         });
+        u.set_failed_count(if self.busy { 0 } else { self.list.failed_count(&query) as i32 });
         u.set_can_stop(self.upgrading && !self.stop.load(Ordering::Relaxed) && self.run.is_some());
         if self.visible.is_empty() && !self.busy && !self.scan_failed && self.scanned {
             let searching = !query.is_empty();
@@ -315,10 +346,18 @@ impl App {
         self.ui.set_upgrading(self.upgrading);
     }
 
-    fn render_history(&self) {
+    fn render_history(&mut self) {
+        let query = self.ui.global::<History>().get_query().trim().to_lowercase();
+        self.history_shown = (0..self.history.len())
+            .filter(|&i| {
+                let h = &self.history[i];
+                query.is_empty() || [h.name.as_str(), h.id.as_str(), h.outcome_text(), &h.version_change(), &h.when()].iter().any(|f| f.to_lowercase().contains(&query))
+            })
+            .collect();
         let rows: Vec<HistoryRow> = self
-            .history
+            .history_shown
             .iter()
+            .map(|&i| &self.history[i])
             .map(|h| HistoryRow { when: s(h.when()), name: s(&h.name), change: s(h.version_change()), outcome: s(h.outcome_text()), kind: tone_kind(h.tone()), computer: s(&h.computer) })
             .collect();
         self.ui.global::<History>().set_rows(ModelRc::new(VecModel::from(rows)));
@@ -404,6 +443,8 @@ impl App {
         let u = ui.global::<Updates>();
         match result {
             Ok((scan, command)) => {
+                // A newer version than the one skipped shows again.
+                let pruned = self.prefs.prune_skips(&scan.packages);
                 self.list = UpdateList::from_scan(scan.packages, &self.prefs, &self.history);
                 self.icons = vec![None; self.list.rows.len()];
                 self.scanned = true;
@@ -414,7 +455,7 @@ impl App {
                     }
                 }
                 self.prefs.last_scan = Local::now().format("마지막 조회  %m.%d %H:%M").to_string();
-                if !self.options.preview {
+                if !self.options.preview || pruned {
                     self.save_prefs();
                 }
                 u.set_last_scan(s(&self.prefs.last_scan));
@@ -585,23 +626,83 @@ impl App {
         self.render_list();
     }
 
-    fn hold(&mut self, row: i32) {
+    /// The row menu: 0 hold, 1 hide, 2 skip this version, 3 change notes,
+    /// 4/5/6 installer window follows the setting / hidden / shown.
+    fn row_action(&mut self, row: i32, action: i32) {
         let Some(i) = self.row_index(row).filter(|_| !self.busy) else { return };
+        if action == 3 {
+            return self.change_notes(i);
+        }
         let storage = &self.storage;
-        if let Err(e) = self.list.toggle_hold(i, &mut self.prefs, &mut |p| storage.save_preferences(p)) {
+        let mut save = |p: &Preferences| storage.save_preferences(p);
+        let result = match action {
+            0 => self.list.toggle_hold(i, &mut self.prefs, &mut save),
+            1 => self.list.hide(i, &mut self.prefs, &mut save),
+            2 => self.list.toggle_skip(i, &mut self.prefs, &mut save),
+            4 => self.list.set_install_choice(i, None, &mut self.prefs, &mut save),
+            5 => self.list.set_install_choice(i, Some("silent"), &mut self.prefs, &mut save),
+            6 => self.list.set_install_choice(i, Some("interactive"), &mut self.prefs, &mut save),
+            _ => return,
+        };
+        if let Err(e) = result {
             self.save_failed(e);
+        }
+        if action == 1 {
+            self.render_hidden();
         }
         self.render_list();
     }
 
-    fn hide(&mut self, row: i32) {
-        let Some(i) = self.row_index(row).filter(|_| !self.busy) else { return };
-        let storage = &self.storage;
-        if let Err(e) = self.list.hide(i, &mut self.prefs, &mut |p| storage.save_preferences(p)) {
-            self.save_failed(e);
+    fn select_failed(&mut self) {
+        if self.busy {
+            return;
         }
-        self.render_hidden();
+        let n = self.list.select_failed(&self.query());
+        self.ui.set_status_text(s(format!("실패한 앱 {n}개를 다시 선택했습니다.")));
         self.render_list();
+    }
+
+    fn change_notes(&mut self, i: usize) {
+        if self.notes_busy {
+            return;
+        }
+        self.notes_busy = true;
+        let p = self.list.rows[i].package.clone();
+        self.ui.set_status_text(s(format!("{} {} 변경 내역을 불러오고 있습니다…", p.name, p.available)));
+        let (backend, lifetime) = (self.backend.clone(), self.lifetime.clone());
+        std::thread::spawn(move || {
+            let result = backend.show(&p, &lifetime).map_err(|e| e.to_string());
+            post(move |a| a.notes_done(p, result));
+        });
+    }
+
+    fn notes_done(&mut self, p: freshet_core::model::Package, result: Result<freshet_core::winget::CommandResult, String>) {
+        self.notes_busy = false;
+        self.ui.set_status_text(s("준비되었습니다"));
+        let title = format!("{} {} 변경 내역", p.name, p.available);
+        let output = match result {
+            Ok(r) if r.exit_code == 0 => r.output,
+            Ok(r) => return self.show_dialog(&title, &format!("winget에서 정보를 받지 못했습니다 (0x{:08X}).\n\n{}", r.exit_code as u32, r.output.trim()), "닫기", "", None),
+            Err(e) => return self.show_dialog(&title, &format!("winget에서 정보를 받지 못했습니다.\n\n{e}"), "닫기", "", None),
+        };
+        let notes = freshet_core::notes::parse(&output);
+        let mut body = if notes.raw {
+            format!("패키지 정보에 변경 내역이 없습니다. winget이 보여 준 정보입니다.\n\n{}", notes.text)
+        } else if notes.text.is_empty() {
+            "변경 내역은 웹 페이지에서 확인할 수 있습니다.".to_string()
+        } else {
+            notes.text
+        };
+        if let Some(url) = &notes.url {
+            body.push_str(&format!("\n\n{url}"));
+        }
+        match notes.url {
+            Some(url) => {
+                let url = url.to_string();
+                self.show_dialog(&title, &body, "웹에서 보기", "닫기", Some(Box::new(move |a: &mut App| a.open(&url))));
+            }
+            None => self.show_dialog(&title, &body, "닫기", "", None),
+        }
     }
 
     fn restore(&mut self, index: Option<usize>) {
@@ -653,16 +754,51 @@ impl App {
             .map(|&i| {
                 let r = &self.list.rows[i];
                 let p = &r.package;
-                ReviewRow { name: s(&p.name), change: s(format!("{}  →  {}", p.installed, p.available)), detail: s(format!("{}  ·  {}", p.id, p.source)), size_text: s(r.size_text()) }
+                let mode = match self.prefs.install_choice(p).map(|_| self.prefs.install_ui(p)) {
+                    Some(InstallUi::Interactive) => "설치 창 표시 (이 앱 설정)",
+                    Some(InstallUi::Silent) => "설치 창 숨김 (이 앱 설정)",
+                    _ => "",
+                };
+                ReviewRow { name: s(&p.name), change: s(format!("{}  →  {}", p.installed, p.available)), detail: s(format!("{}  ·  {}", p.id, p.source)), size_text: s(r.size_text()), mode_text: s(mode), running: false }
             })
             .collect();
         let r = self.ui.global::<Review>();
         r.set_title(s(format!("{}개 앱을 업데이트합니다", selected.len())));
         r.set_rows(ModelRc::new(VecModel::from(rows)));
         r.set_summary(s(self.list.size_summary()));
+        r.set_running_note(s("실행 중인 앱을 확인하고 있습니다…"));
         r.set_agreed(false);
         r.set_open(true);
-        self.review = Some(selected);
+        let packages: Vec<_> = selected.iter().map(|&i| self.list.rows[i].package.clone()).collect();
+        self.review = Some(selected.clone());
+        self.checking = true;
+        let backend = self.backend.clone();
+        std::thread::spawn(move || {
+            let running = backend.running(&packages);
+            post(move |a| a.running_done(&selected, running));
+        });
+    }
+
+    fn running_done(&mut self, queue: &[usize], running: Vec<bool>) {
+        self.checking = false;
+        // Only for the review it was started for.
+        if self.review.as_deref() != Some(queue) {
+            return;
+        }
+        let r = self.ui.global::<Review>();
+        let rows = r.get_rows();
+        for (k, &on) in running.iter().enumerate() {
+            if let Some(mut row) = rows.row_data(k).filter(|_| on) {
+                row.running = true;
+                rows.set_row_data(k, row);
+            }
+        }
+        let n = running.iter().filter(|&&on| on).count();
+        r.set_running_note(s(if n == 0 {
+            "실행 중인 앱은 보이지 않습니다. 설치 프로그램이 창을 표시할 수는 있습니다.".to_string()
+        } else {
+            format!("실행 중으로 보이는 앱 {n}개: 설치 중 종료되거나 재시작이 필요할 수 있습니다. 작업을 저장하고 닫은 뒤 시작하세요.")
+        }));
     }
 
     fn review_done(&mut self, start: bool) {
@@ -704,10 +840,10 @@ impl App {
         self.run = Some(Run { queue, progress: progress.clone(), started: Instant::now(), done: 0, _timer: timer });
         self.render_list();
 
-        let (storage, backend, stop, silent) = (self.storage.clone(), self.backend.clone(), self.stop.clone(), self.prefs.silent_install);
+        let (storage, backend, stop, prefs) = (self.storage.clone(), self.backend.clone(), self.stop.clone(), self.prefs.clone());
         std::thread::spawn(move || {
             let current = std::cell::Cell::new(0usize);
-            let (tally, error) = run_queue(&storage, backend.commands(), &packages, silent, &stop, &|| backend.delay(), &mut |event| match event {
+            let (tally, error) = run_queue(&storage, backend.commands(), &packages, &|p| prefs.install_ui(p), &stop, &|| backend.delay(), &mut |event| match event {
                 QueueEvent::Next(k) => {
                     current.set(k);
                     *progress.lock().unwrap() = UpdateProgress::default();
@@ -876,7 +1012,7 @@ impl App {
     }
 
     fn history_detail(&mut self, index: i32) {
-        let Some(h) = usize::try_from(index).ok().and_then(|i| self.history.get(i)).cloned() else { return };
+        let Some(h) = usize::try_from(index).ok().and_then(|i| self.history_shown.get(i)).and_then(|&i| self.history.get(i)).cloned() else { return };
         let local = |t: chrono::DateTime<chrono::FixedOffset>| t.with_timezone(&Local).format("%Y-%m-%d %H:%M:%S").to_string();
         let code = h.exit_code.map_or("없음".to_string(), |c| format!("0x{:08X}", c as u32));
         let body = format!(
@@ -935,11 +1071,11 @@ fn connect(ui: &AppWindow) {
     u.on_toggle(|row| {
         with_app(|a| a.toggle(row));
     });
-    u.on_hold(|row| {
-        with_app(|a| a.hold(row));
+    u.on_row_action(|row, action| {
+        with_app(|a| a.row_action(row, action));
     });
-    u.on_hide(|row| {
-        with_app(|a| a.hide(row));
+    u.on_select_failed(|| {
+        with_app(|a| a.select_failed());
     });
     u.on_select_all(|| {
         with_app(|a| a.select_all());
@@ -973,6 +1109,9 @@ fn connect(ui: &AppWindow) {
     let h = ui.global::<History>();
     h.on_open(|i| {
         with_app(|a| a.history_detail(i));
+    });
+    h.on_search(|_| {
+        with_app(|a| a.render_history());
     });
     let weak = ui.as_weak();
     h.on_export_csv(move || {

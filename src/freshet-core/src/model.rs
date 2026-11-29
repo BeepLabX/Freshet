@@ -206,6 +206,35 @@ impl HiddenPackage {
     }
 }
 
+/// How an installer is asked to run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallUi {
+    /// `--silent`.
+    Silent,
+    /// No switch: the installer's own default.
+    Default,
+    /// `--interactive`: the installer shows its window and options.
+    Interactive,
+}
+
+/// A version the user chose to skip. Newer versions show again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct SkippedVersion {
+    /// `source/id`, as for holds.
+    pub key: String,
+    pub version: String,
+}
+
+/// An installer mode remembered for one app, over the global setting.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct InstallChoice {
+    pub key: String,
+    /// "silent" or "interactive".
+    pub mode: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Preferences {
@@ -215,6 +244,9 @@ pub struct Preferences {
     pub last_scan: String,
     pub excluded_ids: Vec<String>,
     pub hidden_packages: Vec<HiddenPackage>,
+    // 2.0 additions. 1.x ignores unknown fields when it reads the file.
+    pub skipped_versions: Vec<SkippedVersion>,
+    pub install_modes: Vec<InstallChoice>,
 }
 
 impl Default for Preferences {
@@ -226,6 +258,8 @@ impl Default for Preferences {
             last_scan: "아직 조회하지 않았습니다".into(),
             excluded_ids: Vec::new(),
             hidden_packages: Vec::new(),
+            skipped_versions: Vec::new(),
+            install_modes: Vec::new(),
         }
     }
 }
@@ -247,6 +281,16 @@ struct RawPreferences {
     excluded_ids: Field<Vec<Option<String>>>,
     #[serde(default, deserialize_with = "present")]
     hidden_packages: Field<Vec<Option<RawHidden>>>,
+    // Newer fields: a bad entry is dropped instead of failing the whole file,
+    // so holds and hidden apps are never lost over them.
+    #[serde(default)]
+    skipped_versions: Option<Vec<serde_json::Value>>,
+    #[serde(default)]
+    install_modes: Option<Vec<serde_json::Value>>,
+}
+
+fn lenient<T: serde::de::DeserializeOwned>(values: Option<Vec<serde_json::Value>>, valid: impl Fn(&T) -> bool) -> Vec<T> {
+    values.unwrap_or_default().into_iter().filter_map(|v| serde_json::from_value(v).ok()).filter(|v| valid(v)).collect()
 }
 
 #[derive(Deserialize)]
@@ -324,7 +368,38 @@ impl Preferences {
             last_scan,
             excluded_ids: excluded,
             hidden_packages: hidden,
+            skipped_versions: lenient(raw.skipped_versions, |v: &SkippedVersion| !v.key.trim().is_empty() && !v.version.trim().is_empty()),
+            install_modes: lenient(raw.install_modes, |v: &InstallChoice| !v.key.trim().is_empty() && matches!(v.mode.as_str(), "silent" | "interactive")),
         })
+    }
+
+    /// The installer mode for `p`: its remembered choice, else the global setting.
+    pub fn install_ui(&self, p: &Package) -> InstallUi {
+        let key = p.hold_key();
+        match self.install_modes.iter().find(|c| same_name(&c.key, &key)).map(|c| c.mode.as_str()) {
+            Some("silent") => InstallUi::Silent,
+            Some("interactive") => InstallUi::Interactive,
+            _ if self.silent_install => InstallUi::Silent,
+            _ => InstallUi::Default,
+        }
+    }
+
+    /// The remembered choice for `p`, if any: "silent" or "interactive".
+    pub fn install_choice(&self, p: &Package) -> Option<&str> {
+        let key = p.hold_key();
+        self.install_modes.iter().find(|c| same_name(&c.key, &key)).map(|c| c.mode.as_str())
+    }
+
+    pub fn is_skipped(&self, p: &Package) -> bool {
+        let key = p.hold_key();
+        self.skipped_versions.iter().any(|s| same_name(&s.key, &key) && s.version == p.available)
+    }
+
+    /// Drops skips that a scan shows are behind: the app now offers another version.
+    pub fn prune_skips(&mut self, scanned: &[Package]) -> bool {
+        let before = self.skipped_versions.len();
+        self.skipped_versions.retain(|s| !scanned.iter().any(|p| same_name(&p.hold_key(), &s.key) && p.available != s.version));
+        self.skipped_versions.len() != before
     }
 
     pub fn to_json(&self) -> String {

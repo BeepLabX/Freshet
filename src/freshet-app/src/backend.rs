@@ -21,6 +21,12 @@ pub trait Backend: Send + Sync + 'static {
     fn icons(&self, packages: &[Package], cancelled: &dyn Fn() -> bool) -> Vec<Option<Icon>>;
     /// Pause between version re-checks after an install.
     fn delay(&self);
+    /// For each package, whether the app looks like it is running.
+    fn running(&self, packages: &[Package]) -> Vec<bool>;
+    /// `winget show` for the available version: its release notes.
+    fn show(&self, p: &Package, cancel: &AtomicBool) -> Result<CommandResult, BoxError> {
+        self.commands().run(&freshet_core::winget::show_arguments(p), &mut |_| {}, Duration::from_secs(60), cancel)
+    }
 }
 
 /// The installer-selection context the size cache is keyed by: winget picks
@@ -93,5 +99,9 @@ impl Backend for Real {
 
     fn delay(&self) {
         std::thread::sleep(Duration::from_secs(2));
+    }
+
+    fn running(&self, packages: &[Package]) -> Vec<bool> {
+        crate::running::check(packages)
     }
 }

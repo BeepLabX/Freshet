@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::model::Package;
+use crate::model::{InstallUi, Package};
 use crate::table;
 
 #[derive(Debug, Clone, Default)]
@@ -33,7 +33,7 @@ impl std::error::Error for IncompletePackage {}
 
 /// Arguments for updating exactly one package to the version the list showed.
 /// Never `--all`, never a reboot switch.
-pub fn upgrade_arguments(p: &Package, silent: bool) -> Result<Vec<String>, IncompletePackage> {
+pub fn upgrade_arguments(p: &Package, ui: InstallUi) -> Result<Vec<String>, IncompletePackage> {
     if !table::is_identifier(&p.id) || !table::is_identifier(&p.source) || p.available.trim().is_empty() || p.available.contains('…') {
         return Err(IncompletePackage);
     }
@@ -45,8 +45,10 @@ pub fn upgrade_arguments(p: &Package, silent: bool) -> Result<Vec<String>, Incom
         args.push("--version".into());
         args.push(p.available.clone());
     }
-    if silent {
-        args.push("--silent".into());
+    match ui {
+        InstallUi::Silent => args.push("--silent".into()),
+        InstallUi::Interactive => args.push("--interactive".into()),
+        InstallUi::Default => {}
     }
     Ok(args)
 }

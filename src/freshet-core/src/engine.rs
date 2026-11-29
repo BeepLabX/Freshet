@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use crate::model::{HistoryEntry, Package, now};
+use crate::model::{HistoryEntry, InstallUi, Package, now};
 use crate::storage::Storage;
 use crate::version::target_reached;
 use crate::winget::{CommandResult, hex, upgrade_arguments};
@@ -39,7 +39,7 @@ fn is_reboot(code: i32) -> bool {
 /// Updates one package. An error before the installer starts (history or log
 /// not writable) is returned as is; after that, every outcome is recorded.
 /// An update is never cancelled once its installer runs; only the timeout ends it.
-pub fn execute(storage: &Storage, commands: &dyn Commands, p: &Package, silent: bool, hooks: Hooks) -> io::Result<HistoryEntry> {
+pub fn execute(storage: &Storage, commands: &dyn Commands, p: &Package, ui: InstallUi, hooks: Hooks) -> io::Result<HistoryEntry> {
     let mut entry = HistoryEntry::for_package(p);
     entry.log_file = storage.log_path(&entry.record_id).to_string_lossy().into_owned();
     // If durable history cannot be written, never start an installer.
@@ -49,7 +49,7 @@ pub fn execute(storage: &Storage, commands: &dyn Commands, p: &Package, silent: 
 
     let log = entry.log_file.clone();
     let mut run = || -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let args = upgrade_arguments(p, silent)?;
+        let args = upgrade_arguments(p, ui)?;
         // Fixed 60-minute ceiling, as in 1.x.
         let result = commands.run(&args, &mut |text| {
             let _ = append(&log, text);

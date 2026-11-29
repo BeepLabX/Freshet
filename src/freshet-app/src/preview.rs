@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use freshet_core::engine::Commands;
 use freshet_core::metadata::{Cancelled, SizeEstimate};
-use freshet_core::model::{HiddenPackage, HistoryEntry, Package, Preferences, now};
+use freshet_core::model::{HiddenPackage, HistoryEntry, InstallChoice, Package, Preferences, SkippedVersion, now};
 use freshet_core::storage::Storage;
 use freshet_core::winget::{CommandResult, Scan};
 
@@ -59,6 +59,12 @@ impl Preview {
         }
         if let Some(p) = self.packages.get(9) {
             prefs.hidden_packages.push(HiddenPackage { name: p.name.clone(), id: p.id.clone(), source: p.source.clone() });
+        }
+        if let Some(p) = self.packages.get(11) {
+            prefs.skipped_versions.push(SkippedVersion { key: p.hold_key(), version: p.available.clone() });
+        }
+        if let Some(p) = self.packages.get(2) {
+            prefs.install_modes.push(InstallChoice { key: p.hold_key(), mode: "interactive".into() });
         }
         let _ = storage.save_preferences(prefs);
         for (i, outcome) in [(0, "success"), (3, "app-restart"), (7, "failed"), (1, "success")] {
@@ -117,12 +123,25 @@ impl Backend for Preview {
         packages.iter().map(|_| None).collect()
     }
 
+    fn running(&self, packages: &[Package]) -> Vec<bool> {
+        std::thread::sleep(Duration::from_millis(150));
+        packages.iter().map(|p| p.id.len() % 4 == 1).collect()
+    }
+
     fn delay(&self) {}
 }
 
 impl Commands for Preview {
     fn run(&self, args: &[String], progress: &mut dyn FnMut(&str), _: Duration, _: &AtomicBool) -> Result<CommandResult, BoxError> {
         let id = args.iter().position(|a| a == "--id").and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
+        if args.first().is_some_and(|a| a == "show") {
+            std::thread::sleep(Duration::from_millis(200));
+            let name = self.packages.iter().find(|p| p.id == id).map_or(id.as_str(), |p| p.name.as_str());
+            let output = format!(
+                "Found {name} [{id}]\nVersion: 2.0\nRelease Notes:\n  미리보기 데이터입니다.\n  - 시작 속도를 개선했습니다.\n  - 일부 화면에서 글자가 잘리던 문제를 고쳤습니다.\nRelease Notes Url: https://example.com/{id}/releases\n"
+            );
+            return Ok(CommandResult { exit_code: 0, output, error: String::new() });
+        }
         for step in ["Downloading  4 MB / 24 MB\r", "Downloading 16 MB / 24 MB\r", "Successfully verified installer hash\n", "Starting package install...\n"] {
             progress(step);
             std::thread::sleep(Duration::from_millis(500));

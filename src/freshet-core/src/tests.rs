@@ -7,7 +7,7 @@ use std::fs;
 use std::time::Duration;
 
 use crate::engine::{self, Commands, Hooks};
-use crate::model::{HiddenPackage, HistoryEntry, Package, Preferences};
+use crate::model::{HiddenPackage, HistoryEntry, InstallUi, Package, Preferences};
 use crate::progress::UpdateProgress;
 use crate::sizes::{self, SizeState};
 use crate::storage::{Storage, export_csv};
@@ -85,16 +85,16 @@ fn malformed_identifiers_rejected() {
 #[test]
 fn upgrade_arguments_exact_id_source_version_no_all_or_reboot() {
     let p = packages();
-    let args = winget::upgrade_arguments(&p[0], true).unwrap();
+    let args = winget::upgrade_arguments(&p[0], InstallUi::Silent).unwrap();
     let at = |flag: &str| args[args.iter().position(|a| a == flag).unwrap() + 1].clone();
     assert!(args.contains(&"--exact".into()) && args.contains(&"--silent".into()));
     assert_eq!(at("--id"), "Microsoft.WSL");
     assert_eq!(at("--version"), "2.7.14");
     assert!(!args.contains(&"--all".into()) && !args.contains(&"--allow-reboot".into()));
     // Installer UI preference
-    assert!(!winget::upgrade_arguments(&p[0], false).unwrap().contains(&"--silent".into()));
+    assert!(!winget::upgrade_arguments(&p[0], InstallUi::Default).unwrap().contains(&"--silent".into()));
     // Store packages are not pinned to a version
-    assert!(!winget::upgrade_arguments(&p[2], true).unwrap().contains(&"--version".into()));
+    assert!(!winget::upgrade_arguments(&p[2], InstallUi::Silent).unwrap().contains(&"--version".into()));
 }
 
 fn store(dir: &tempfile::TempDir, name: &str) -> Storage {
@@ -181,6 +181,89 @@ fn csharp_written_preferences_are_read() {
     assert_eq!(p.last_scan, "오늘 09:12");
     assert_eq!(p.hidden_packages[0].name, "카카오톡");
     assert_eq!(p.excluded_ids, ["winget/Git.Git"]);
+}
+
+#[test]
+fn new_preference_fields_are_lenient_and_compatible() {
+    // A 2.0 file with one bad entry in each new list keeps everything else.
+    let text = r#"{"SilentInstall":true,"ExcludedIds":["winget/Git.Git"],
+        "SkippedVersions":[{"Key":"winget/A","Version":"2"},{"Key":"winget/B"},null,7],
+        "InstallModes":[{"Key":"winget/A","Mode":"interactive"},{"Key":"winget/B","Mode":"loud"},{"Key":"","Mode":"silent"}]}"#;
+    let p = Preferences::parse(text).unwrap();
+    assert!(p.silent_install && p.excluded_ids == ["winget/Git.Git"], "Bad new entries never cost holds or settings");
+    assert_eq!(p.skipped_versions.len(), 1);
+    assert_eq!(p.install_modes.len(), 1);
+    // A 1.x file has neither list.
+    let old = Preferences::parse(r#"{"SilentInstall":false}"#).unwrap();
+    assert!(old.skipped_versions.is_empty() && old.install_modes.is_empty());
+    // What 2.0 writes still has every field 1.x reads, under the same names.
+    let written = serde_json::to_value(&p).unwrap();
+    for key in ["ReduceMotion", "SilentInstall", "ScanOnLaunch", "LastScan", "ExcludedIds", "HiddenPackages"] {
+        assert!(written.get(key).is_some(), "{key} is still written");
+    }
+}
+
+#[test]
+fn install_mode_per_app_over_the_global_setting() {
+    let a = Package { name: "A".into(), id: "A".into(), source: "winget".into(), installed: "1".into(), available: "2".into() };
+    let b = Package { id: "B".into(), ..a.clone() };
+    let mut p = Preferences { silent_install: true, ..Default::default() };
+    assert_eq!(p.install_ui(&a), InstallUi::Silent);
+    p.silent_install = false;
+    assert_eq!(p.install_ui(&a), InstallUi::Default);
+    p.install_modes.push(crate::model::InstallChoice { key: "WINGET/a".into(), mode: "interactive".into() });
+    assert_eq!(p.install_ui(&a), InstallUi::Interactive, "A remembered choice matches the hold key case-insensitively");
+    assert_eq!(p.install_ui(&b), InstallUi::Default);
+    let args = winget::upgrade_arguments(&a, InstallUi::Interactive).unwrap();
+    assert!(args.contains(&"--interactive".into()) && !args.contains(&"--silent".into()) && args.contains(&"--disable-interactivity".into()));
+    assert!(!winget::upgrade_arguments(&a, InstallUi::Default).unwrap().iter().any(|x| x == "--interactive" || x == "--silent"));
+}
+
+#[test]
+fn change_notes_from_show_output() {
+    let en = "Found Git [Git.Git]\r\nVersion: 2.47.1\r\nPublisher: The Git Development Community\r\nRelease Notes:\r\n  Fixes:\r\n    - a crash\r\n\r\n  - faster\r\nRelease Notes Url: https://github.com/git-for-windows/git/releases/tag/v2.47.1\r\nInstaller:\r\n  Installer Type: inno\r\n";
+    let n = crate::notes::parse(en);
+    assert_eq!(n.text, "Fixes:\n  - a crash\n\n- faster");
+    assert_eq!(n.url.unwrap().as_str(), "https://github.com/git-for-windows/git/releases/tag/v2.47.1");
+    assert!(!n.raw);
+    let ko = "찾음 Git [Git.Git]\n버전: 2.47.1\n릴리스 정보: 한 줄 메모\n릴리스 정보 URL: javascript:alert(1)\n";
+    let n = crate::notes::parse(ko);
+    assert!(n.text == "한 줄 메모" && n.url.is_none(), "A Korean label is read and a non-web link is dropped");
+    let none = "Found App [Some.App]\nVersion: 3\n";
+    let n = crate::notes::parse(none);
+    assert!(n.raw && n.text.starts_with("Found App"), "Without a notes section the whole answer shows");
+    let only_link = "Release Notes Url: https://example.com/notes\n";
+    let n = crate::notes::parse(only_link);
+    assert!(!n.raw && n.text.is_empty() && n.url.is_some());
+}
+
+#[test]
+fn running_apps_by_install_folder() {
+    use crate::icons::InstalledIcon;
+    use crate::running::{app_folder, running};
+    let env = |name: &str| -> Option<String> {
+        Some(match name {
+            "SystemRoot" => r"C:\Windows",
+            "ProgramFiles" | "ProgramW6432" => r"C:\Program Files",
+            "ProgramFiles(x86)" => r"C:\Program Files (x86)",
+            "ProgramData" => r"C:\ProgramData",
+            "USERPROFILE" => r"C:\Users\me",
+            "LOCALAPPDATA" => r"C:\Users\me\AppData\Local",
+            "APPDATA" => r"C:\Users\me\AppData\Roaming",
+            _ => return None,
+        }.to_string())
+    };
+    assert_eq!(app_folder(r"C:\Program Files\Git\", "", &env).as_deref(), Some(r"c:\program files\git\"));
+    assert_eq!(app_folder("", r#""%LOCALAPPDATA%\Programs\Notion\Notion.exe",0"#, &env).as_deref(), Some(r"c:\users\me\appdata\local\programs\notion\"));
+    for broad in [r"C:\Program Files", r"C:\Users\me\AppData\Local\Programs", r"C:\Windows\System32\x", r"C:\Tools", r"\\server\share\app"] {
+        assert_eq!(app_folder(broad, "", &env), None, "{broad} is too broad or not local");
+    }
+    assert_eq!(app_folder("", r"C:\Windows\System32\shell32.dll,3", &env), None);
+
+    let pkg = |name: &str, id: &str| Package { name: name.into(), id: id.into(), source: "winget".into(), installed: "1".into(), available: "2".into() };
+    let apps = [InstalledIcon::new("Git", "Git.Git", r"c:\program files\git\"), InstalledIcon::new("Notion", "Notion.Notion", r"c:\users\me\appdata\local\programs\notion\")];
+    let processes = [r"C:\Program Files\Git\usr\bin\bash.exe".to_string(), r"C:\Program Files\Gitter\gitter.exe".to_string()];
+    assert_eq!(running(&[pkg("Git", "Git.Git"), pkg("Notion", "Notion.Notion"), pkg("Other", "X.Y")], &apps, &processes), [true, false, false], "A process under the folder counts; a sibling folder with a longer name does not");
 }
 
 #[test]
@@ -271,7 +354,7 @@ impl Commands for TestCommands {
 }
 
 fn run(storage: &Storage, fake: &TestCommands, p: &Package) -> HistoryEntry {
-    engine::execute(storage, fake, p, true, Hooks { started: &mut |_| {}, progress: &mut |_| {}, verifying: &mut || {}, delay: &|| {} }).unwrap()
+    engine::execute(storage, fake, p, InstallUi::Silent, Hooks { started: &mut |_| {}, progress: &mut |_| {}, verifying: &mut || {}, delay: &|| {} }).unwrap()
 }
 
 #[test]
@@ -608,6 +691,37 @@ mod list {
     }
 
     #[test]
+    fn skipped_version_and_failed_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = store(&dir, "skip");
+        let mut prefs = Preferences::default();
+        let mut list = UpdateList::from_scan(vec![package("A", "winget"), package("B", "winget"), package("C", "winget")], &prefs, &[]);
+        list.select(0, true);
+        list.toggle_skip(0, &mut prefs, &mut saving(&storage)).unwrap();
+        let r = &list.rows[0];
+        assert!(r.skipped && !r.selected && !r.can_select() && r.status == "2 건너뜀", "A skipped version can't be selected and says so");
+        assert_eq!(list.visible(""), [1, 2, 0], "Skipped rows sort with held ones");
+        list.toggle_hold(0, &mut prefs, &mut saving(&storage)).unwrap();
+        assert_eq!(list.rows[0].status, "보류됨", "A hold shows over a skip");
+        list.toggle_hold(0, &mut prefs, &mut saving(&storage)).unwrap();
+        assert_eq!(list.rows[0].status, "2 건너뜀", "Releasing the hold shows the skip again");
+
+        let mut prefs = storage.read_preferences().unwrap();
+        assert_eq!(prefs.skipped_versions.len(), 1, "The skip persists");
+        assert!(UpdateList::from_scan(vec![package("A", "winget")], &prefs, &[]).rows[0].skipped, "and applies on the next scan");
+        let mut newer = package("A", "winget");
+        newer.available = "3".into();
+        assert!(prefs.prune_skips(std::slice::from_ref(&newer)) && prefs.skipped_versions.is_empty(), "A newer version drops the skip");
+        assert!(!UpdateList::from_scan(vec![newer], &prefs, &[]).rows[0].skipped);
+
+        let failed = HistoryEntry { id: "B".into(), source: "winget".into(), before: "1".into(), target: "2".into(), outcome: "failed".into(), ..Default::default() };
+        let mut list = UpdateList::from_scan(vec![package("A", "winget"), package("B", "winget")], &prefs, &[failed]);
+        assert_eq!(list.failed_count(""), 1);
+        assert_eq!(list.select_failed(""), 1);
+        assert_eq!(list.selected(), [1], "Retry selects only the failed rows");
+    }
+
+    #[test]
     fn failed_save_rolls_back() {
         let mut prefs = Preferences::default();
         let mut list = UpdateList::from_scan(vec![package("A", "winget")], &prefs, &[]);
@@ -662,7 +776,7 @@ mod list {
         let queue = [queued("Success"), queued("Restart"), queued("Failure")];
         let mut progress = UpdateProgress::default();
         let mut history = Vec::new();
-        let (tally, error) = run_queue(&storage, &fake, &queue, true, &AtomicBool::new(false), &|| {}, &mut |e| match e {
+        let (tally, error) = run_queue(&storage, &fake, &queue, &|_| InstallUi::Silent, &AtomicBool::new(false), &|| {}, &mut |e| match e {
             QueueEvent::Progress(t) => progress.feed(t),
             QueueEvent::Finished(_, h) => history.insert(0, h.clone()),
             _ => {}
@@ -680,7 +794,7 @@ mod list {
 
         let fake = QueueCommands::default();
         let stop = AtomicBool::new(false);
-        let (tally, _) = run_queue(&storage, &fake, &[queued("Success"), queued("Failure")], true, &stop, &|| {}, &mut |e| {
+        let (tally, _) = run_queue(&storage, &fake, &[queued("Success"), queued("Failure")], &|_| InstallUi::Silent, &stop, &|| {}, &mut |e| {
             if let QueueEvent::Started(_) = e {
                 stop.store(true, Ordering::Relaxed);
             }
@@ -695,7 +809,7 @@ mod list {
         fs::remove_dir_all(storage.root().join("history")).unwrap();
         fs::write(storage.root().join("history"), "").unwrap();
         let fake = QueueCommands::default();
-        let (tally, error) = run_queue(&storage, &fake, &[queued("Success")], true, &AtomicBool::new(false), &|| {}, &mut |_| {});
+        let (tally, error) = run_queue(&storage, &fake, &[queued("Success")], &|_| InstallUi::Silent, &AtomicBool::new(false), &|| {}, &mut |_| {});
         assert!(error.is_some() && *fake.calls.borrow() == 0 && tally.done == 0, "No installer starts when history cannot be saved");
     }
 }

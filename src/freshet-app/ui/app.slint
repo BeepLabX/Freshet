@@ -20,6 +20,11 @@ export struct UpdateRow {
     status-kind: int,
     selected: bool,
     held: bool,
+    skipped: bool,
+    // Held or skipped: dimmed, after the others.
+    aside: bool,
+    // 0 follows the setting, 1 hidden installer, 2 installer window shown.
+    install-mode: int,
     can-select: bool,
     icon: image,
     has-icon: bool,
@@ -48,6 +53,8 @@ export struct ReviewRow {
     change: string,
     detail: string,
     size-text: string,
+    mode-text: string,
+    running: bool,
 }
 
 global Status {
@@ -94,23 +101,30 @@ component PackageRow inherits Rectangle {
     in property <int> index;
     in property <bool> locked;
     callback toggle();
-    callback hold();
-    callback hide();
+    // See Updates.row-action.
+    callback action(int);
 
     height: 48px;
-    background: pkg.held ? Theme.held-row : Math.mod(index, 2) == 1 ? Theme.alt-row : Theme.surface;
+    background: pkg.aside ? Theme.held-row : Math.mod(index, 2) == 1 ? Theme.alt-row : Theme.surface;
     accessible-role: list-item;
     accessible-label: pkg.name + ", 현재 " + pkg.installed + ", 새 버전 " + pkg.available + ", " + pkg.size-text + ", " + pkg.status;
 
     menu := PopupWindow {
-        x: parent.width - 172px; y: parent.height - 4px; width: 160px;
+        x: parent.width - 232px; y: parent.height - 4px; width: 220px;
         Rectangle {
             background: Theme.surface; border-radius: 10px; border-width: 1px; border-color: Theme.border;
             drop-shadow-blur: 12px; drop-shadow-color: #0000002a;
             VerticalLayout {
                 padding: 6px; spacing: 2px;
-                MenuItem { text: pkg.held ? "보류 해제" : "보류"; clicked => { menu.close(); root.hold(); } }
-                MenuItem { text: "숨김"; clicked => { menu.close(); root.hide(); } }
+                MenuItem { text: pkg.held ? "보류 해제" : "보류"; clicked => { menu.close(); root.action(0); } }
+                MenuItem { text: pkg.skipped ? "건너뛰기 취소" : "이 버전 건너뛰기"; clicked => { menu.close(); root.action(2); } }
+                MenuItem { text: "변경 내역 보기"; clicked => { menu.close(); root.action(3); } }
+                MenuItem { text: "숨김"; clicked => { menu.close(); root.action(1); } }
+                Rectangle { height: 1px; background: Theme.border; }
+                HorizontalLayout { padding-left: 12px; height: 26px; Text { text: "설치 창"; font-size: 11px; color: Theme.muted; vertical-alignment: center; } }
+                MenuItem { text: (pkg.install-mode == 0 ? "✓  " : "     ") + "설정 따름"; clicked => { menu.close(); root.action(4); } }
+                MenuItem { text: (pkg.install-mode == 1 ? "✓  " : "     ") + "이 앱은 숨김"; clicked => { menu.close(); root.action(5); } }
+                MenuItem { text: (pkg.install-mode == 2 ? "✓  " : "     ") + "이 앱은 표시"; clicked => { menu.close(); root.action(6); } }
             }
         }
     }
@@ -125,21 +139,21 @@ component PackageRow inherits Rectangle {
         }
         Rectangle { width: 42px; AppIcon { x: 0; pkg: root.pkg; } }
         VerticalLayout {
-            horizontal-stretch: 1; min-width: 160px; alignment: center; spacing: 3px; opacity: pkg.held ? 0.42 : 1;
+            horizontal-stretch: 1; min-width: 160px; alignment: center; spacing: 3px; opacity: pkg.aside ? 0.42 : 1;
             Text { text: pkg.name; font-size: 13px; font-weight: 600; color: Theme.text; overflow: elide; }
             Text { text: pkg.id; font-size: 11px; color: Theme.muted; overflow: elide; }
         }
-        Text { width: 104px; text: pkg.installed; color: Theme.text; font-size: 12px; vertical-alignment: center; overflow: elide; opacity: pkg.held ? 0.42 : 1; }
-        Text { width: 104px; text: pkg.available; color: Theme.text; font-size: 12px; font-weight: 600; vertical-alignment: center; overflow: elide; opacity: pkg.held ? 0.42 : 1; }
-        Text { width: 104px; text: pkg.size-text; color: Theme.accent-text; font-size: 12px; vertical-alignment: center; opacity: pkg.held ? 0.42 : 1; accessible-description: pkg.size-note; }
+        Text { width: 104px; text: pkg.installed; color: Theme.text; font-size: 12px; vertical-alignment: center; overflow: elide; opacity: pkg.aside ? 0.42 : 1; }
+        Text { width: 104px; text: pkg.available; color: Theme.text; font-size: 12px; font-weight: 600; vertical-alignment: center; overflow: elide; opacity: pkg.aside ? 0.42 : 1; }
+        Text { width: 104px; text: pkg.size-text; color: Theme.accent-text; font-size: 12px; vertical-alignment: center; opacity: pkg.aside ? 0.42 : 1; accessible-description: pkg.size-note; }
         VerticalLayout {
-            width: 112px; alignment: center; spacing: 2px; opacity: pkg.held ? 0.42 : 1;
+            width: 112px; alignment: center; spacing: 2px; opacity: pkg.aside ? 0.42 : 1;
             Text { text: pkg.status; font-size: 11px; overflow: elide; color: Status.color(pkg.status-kind); }
             Text { text: pkg.source; font-size: 10px; color: Theme.muted; overflow: elide; }
         }
         Rectangle { width: 84px;
             Button {
-                small: true; text: pkg.held ? "보류됨 ▾" : "보류 ▾"; enabled: !locked;
+                small: true; text: pkg.held ? "보류됨 ▾" : pkg.skipped ? "건너뜀 ▾" : "관리 ▾"; enabled: !locked;
                 clicked => { menu.show(); }
             }
         }
@@ -168,7 +182,7 @@ export global Updates {
     in property <bool> select-all-enabled;
     in property <string> selected-label: "0개 선택됨";
     in property <string> size-summary: "예상 다운로드 —";
-    in property <string> queue-label: "보류한 앱은 선택에서 제외됩니다.";
+    in property <string> queue-label: "보류하거나 건너뛴 앱은 선택에서 제외됩니다.";
     in property <string> metadata-label: "설치 파일 예상 용량 · 추가 다운로드·의존 패키지는 별도입니다.";
     in property <string> empty-title: "조회 전";
     in property <string> empty-detail: "새로고침으로 목록을 조회합니다.";
@@ -185,12 +199,14 @@ export global Updates {
     in property <image> run-icon;
     in property <bool> run-dismissable;
     in property <bool> can-stop;
+    in property <int> failed-count;
 
     in-out property <string> query;
 
     callback toggle(int);
-    callback hold(int);
-    callback hide(int);
+    // Row menu: 0 hold, 1 hide, 2 skip version, 3 change notes, 4-6 installer window.
+    callback row-action(int, int);
+    callback select-failed();
     callback select-all();
     callback search(string);
     callback refresh();
@@ -317,8 +333,7 @@ component UpdatesPage inherits VerticalLayout {
                     for pkg[i] in Updates.packages: PackageRow {
                         pkg: pkg; index: i; locked: root.busy;
                         toggle => { Updates.toggle(i); }
-                        hold => { Updates.hold(i); }
-                        hide => { Updates.hide(i); }
+                        action(a) => { Updates.row-action(i, a); }
                     }
                 }
                 if Updates.packages.length == 0: EmptyState { width: 100%; height: 100%; title: Updates.empty-title; detail: Updates.empty-detail; }
@@ -334,6 +349,7 @@ component UpdatesPage inherits VerticalLayout {
             Text { text: Updates.size-summary; font-size: 13px; color: Theme.accent-text; wrap: word-wrap; }
             Text { text: Updates.queue-label; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
         }
+        if !root.busy && Updates.failed-count > 0: Button { text: "실패한 앱 " + Updates.failed-count + "개 다시 선택"; clicked => { Updates.select-failed(); } }
         if root.upgrading: Button { text: "현재 앱 완료 후 중지"; enabled: Updates.can-stop; clicked => { Updates.stop(); } }
         Button { primary: true; text: "선택한 앱 업데이트"; enabled: Updates.can-upgrade && !root.busy; clicked => { Updates.upgrade(); } }
     }
@@ -353,15 +369,24 @@ component UpdatesPage inherits VerticalLayout {
 
 export global History {
     in property <[HistoryRow]> rows;
+    in-out property <string> query;
     callback export-csv();
     callback open(int);
+    callback search(string);
 }
 
 component HistoryPage inherits VerticalLayout {
     spacing: 0;
     HorizontalLayout {
         padding-bottom: 18px;
-        Text { text: "Freshet에서 실행한 업데이트"; color: Theme.muted; vertical-alignment: center; horizontal-stretch: 1; }
+        spacing: 12px;
+        SearchBox {
+            horizontal-stretch: 1;
+            placeholder: "프로그램, 패키지 ID, 결과 검색";
+            label: "이력 검색";
+            text <=> History.query;
+            edited(t) => { History.search(t); }
+        }
         Button { text: "CSV 내보내기"; clicked => { History.export-csv(); } }
     }
     Card {
@@ -377,7 +402,7 @@ component HistoryPage inherits VerticalLayout {
                     ColumnHeader { text: "PC"; width: 138px; }
                 }
             }
-            if History.rows.length == 0: EmptyState { title: "아직 업데이트 기록이 없습니다."; detail: ""; }
+            if History.rows.length == 0: EmptyState { title: History.query == "" ? "아직 업데이트 기록이 없습니다." : "검색 결과 없음"; detail: ""; }
             if History.rows.length > 0: ListView {
                 vertical-stretch: 1;
                 accessible-label: "업데이트 이력";
@@ -538,6 +563,7 @@ export global Review {
     in property <string> title;
     in property <[ReviewRow]> rows;
     in property <string> summary;
+    in property <string> running-note;
     in-out property <bool> agreed;
     callback done(bool);
 }
@@ -580,17 +606,19 @@ component ReviewBox inherits Rectangle {
             ListView {
                 for r in Review.rows: VerticalLayout {
                     padding-left: 14px; padding-right: 14px; padding-top: 12px; spacing: 3px;
-                    accessible-role: list-item; accessible-label: r.name + ", " + r.change + ", " + r.size-text;
+                    accessible-role: list-item; accessible-label: r.name + ", " + r.change + ", " + r.size-text + (r.running ? ", 실행 중" : "") + (r.mode-text != "" ? ", " + r.mode-text : "");
                     Text { text: r.name; font-weight: 600; color: Theme.text; wrap: word-wrap; }
                     Text { text: r.change; color: Theme.muted; wrap: word-wrap; }
                     Text { text: r.detail; color: Theme.muted; wrap: word-wrap; }
                     Text { text: r.size-text; color: Theme.accent-text; }
+                    if r.running: Text { text: "실행 중 · 업데이트하면 종료될 수 있습니다"; color: Theme.warning; font-size: 12px; wrap: word-wrap; }
+                    if r.mode-text != "": Text { text: r.mode-text; color: Theme.muted; font-size: 12px; }
                 }
             }
         }
         Text { text: Review.summary; font-weight: 600; color: Theme.accent-text; wrap: word-wrap; }
         Text { text: "설치 파일의 예상 용량입니다. 추가 다운로드·의존 패키지는 별도이며 실제 전송량은 달라질 수 있습니다."; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
-        Text { text: "진행 중인 앱은 종료되거나 설치 창이 표시될 수 있습니다. 실행 전 작업을 저장하세요."; color: Theme.text; wrap: word-wrap; }
+        Text { text: Review.running-note; color: Theme.text; wrap: word-wrap; }
         CheckRow { text: "선택한 패키지와 winget 원본의 사용 조건에 동의합니다."; checked: Review.agreed; toggled => { Review.agreed = !Review.agreed; } }
         HorizontalLayout {
             alignment: end; spacing: 8px;
