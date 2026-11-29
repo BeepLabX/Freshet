@@ -2,6 +2,8 @@
 // on size, memory, start-up time, Korean text, accessibility and theming.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[allow(dead_code)] // wired into the list with the real data
+mod icons;
 mod platform;
 
 use std::cell::RefCell;

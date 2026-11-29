@@ -1280,6 +1280,7 @@ dependencies = [
 name = "freshet"
 version = "2.0.0-alpha.1"
 dependencies = [
+ "freshet-core",
  "png",
  "slint",
  "slint-build",

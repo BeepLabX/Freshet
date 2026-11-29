@@ -10,18 +10,21 @@ name = "Freshet"
 path = "src/main.rs"
 
 [features]
-default = ["software"]
+default = ["software", "net"]
+# Real size estimates over HTTPS (freshet-core/net).
+net = ["freshet-core/net"]
 software = ["slint/renderer-software"]
 skia = ["slint/renderer-skia"]
 # Writes a PNG of the window for CI review. Never part of a release build.
 verify = ["dep:png"]
 
 [dependencies]
+freshet-core = { path = "../freshet-core", default-features = false }
 slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "accessibility", "unstable-winit-030"] }
 png = { version = "0.18", optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_UI_Accessibility", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 slint-build = "=1.19.1"
