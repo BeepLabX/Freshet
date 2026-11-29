@@ -26,6 +26,7 @@ public static class Clicker {
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr hwnd, int x, int y, int w, int h, bool repaint);
     static byte[] Snap(Rectangle r) {
         using (var bmp = new Bitmap(r.Width, r.Height, PixelFormat.Format32bppRgb)) {
             using (var g = Graphics.FromImage(bmp)) { g.CopyFromScreen(r.Location, Point.Empty, r.Size); }
@@ -209,6 +210,10 @@ try {
         Write-Output "---8<--- $name base64"; [Convert]::ToBase64String($ms.ToArray(), 'InsertLineBreaks'); Write-Output '--->8---'
     }
     $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    # The window is taller than the VM's screen, which puts the footer buttons under the taskbar.
+    $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $null = [Clicker]::MoveWindow([IntPtr]$root.Current.NativeWindowHandle, $wa.X, $wa.Y, $wa.Width, $wa.Height, $true)
+    Start-Sleep -Seconds 1
     # The button ignores clicks while the rescan runs, so click until the review opens.
     $go = Named ([Windows.Automation.ControlType]::Button) '선택한 앱 업데이트'
     $start = $null
