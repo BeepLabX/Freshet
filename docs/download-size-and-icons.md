@@ -1,6 +1,6 @@
 # 설치 파일 용량과 앱 아이콘
 
-목록 조회 이후 `DownloadMetadata`와 `AppIcons`가 메타데이터를 읽습니다. 숨긴 앱은 새 메타데이터 조회 대상에서 제외합니다.
+목록 조회 이후 용량(`freshet-core`의 `metadata`)과 아이콘(`freshet-core`의 `icons`, `freshet-app`의 `icons`)을 읽습니다. 숨긴 앱은 새 메타데이터 조회 대상에서 제외합니다.
 
 ## 용량
 
@@ -16,4 +16,4 @@ HEAD 거부, 크기 헤더 누락, 조회 실패는 미확인으로 표시합니
 
 ## 검증
 
-`MetadataTests`는 URL·리디렉션 처리, HEAD 응답, 캐시, 미확인 용량, 아이콘 매칭을 모의 경계에서 검사합니다. `scripts/verify.ps1 -LiveMetadata -UseBuildHost`로 실제 읽기 전용 조회와 WPF 렌더링을 확인할 수 있습니다.
+`cargo test -p freshet-core --features net`이 URL·리디렉션 처리, HEAD 응답, 캐시, 미확인 용량, 아이콘 매칭을 모의 경계에서 검사합니다. 실제 네트워크나 winget은 쓰지 않습니다.

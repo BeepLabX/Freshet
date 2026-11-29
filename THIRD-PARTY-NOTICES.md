@@ -1,5 +1,21 @@
 # 외부 구성 요소
 
+배포물에는 `THIRD-PARTY-NOTICES.txt`가 함께 들어갑니다. 이 파일은 릴리스 빌드 때 `scripts/rust-notices.py`가 실행 파일에 실제로 포함되는 Rust 크레이트(빌드 도구·테스트 제외)마다 사용권과 크레이트가 함께 배포하는 사용권·고지 원문을 모아 만듭니다. 아래는 그중 사용 조건이 있는 주요 구성 요소입니다.
+
+## Slint
+
+- 출처: https://slint.dev
+- 사용권: Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0 ([원문](https://github.com/slint-ui/slint/blob/master/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md))
+- 표시: 설정 화면의 앱 정보에 Slint의 `AboutSlint`(‘Made with Slint’)를 표시합니다.
+
+Slint는 GPL-3.0, 로열티 프리, 상용 사용권 중 하나로 쓸 수 있습니다. Freshet은 로열티 프리 사용권을 따르며, 이 사용권은 데스크톱 앱 배포를 허용하는 대신 Slint 사용 표시를 요구합니다. Freshet 소스 코드를 GPL로 공개할 의무는 생기지 않습니다.
+
+## Velopack
+
+- 출처: https://github.com/velopack/velopack
+- 사용권: MIT
+- 사용 범위: 앱 안의 자체 업데이트(`velopack` 크레이트), 설치 파일과 업데이트 실행 파일(`vpk`로 생성)
+
 ## Pretendard
 
 - 출처: https://github.com/orioncactus/pretendard
@@ -7,15 +23,19 @@
 - 사용권: SIL Open Font License 1.1
 - 저작권 및 사용권 전체: [OFL.txt](src/Freshet/Assets/Fonts/OFL.txt)
 
-OFL 1.1은 무료·유료 소프트웨어에 글꼴을 포함해 배포하는 것을 허용합니다. 글꼴 자체만 판매할 수 없으며 각 배포본에 저작권과 사용권을 포함해야 합니다. 글꼴 수정본에는 예약된 글꼴 이름 제한이 적용됩니다. Freshet에는 글꼴을 WPF 리소스로 포함하며 글꼴 소프트웨어를 수정하지 않습니다.
+OFL 1.1은 무료·유료 소프트웨어에 글꼴을 포함해 배포하는 것을 허용합니다. 글꼴 자체만 판매할 수 없으며 각 배포본에 저작권과 사용권을 포함해야 합니다. 글꼴 수정본에는 예약된 글꼴 이름 제한이 적용됩니다. Freshet은 글꼴을 실행 파일에 포함하며 글꼴 소프트웨어를 수정하지 않습니다.
 
-‘Pretendard 글꼴 사용권’이라는 버튼 이름 자체가 의무인 것은 아닙니다. 사용자가 고지를 쉽게 확인할 수 있도록 현재 설정 화면의 원문 보기와 배포 ZIP의 `Pretendard-OFL.txt`를 유지합니다. 글꼴 사용권 때문에 Freshet 소스 코드까지 OFL로 공개할 의무는 없습니다.
+‘Pretendard 글꼴 사용권’이라는 버튼 이름 자체가 의무인 것은 아닙니다. 사용자가 고지를 쉽게 확인할 수 있도록 설정 화면의 원문 보기와 배포물의 `Pretendard-OFL.txt`를 유지합니다. 글꼴 사용권 때문에 Freshet 소스 코드까지 OFL로 공개할 의무는 없습니다.
 
 검토 기준: [Pretendard LICENSE](https://github.com/orioncactus/pretendard/blob/main/LICENSE), [SIL OFL FAQ](https://openfontlicense.org/ofl-faq/). 확인일: 2026-11-10.
 
-## .NET 런타임
+## 그 밖의 Rust 크레이트
 
-Freshet은 .NET 및 Windows Desktop 런타임을 포함한 단일 EXE로 배포됩니다. 런타임 패키지의 MIT 사용권과 제3자 고지를 `licenses/`에 포함합니다. 빌드 스크립트는 복원한 런타임 패키지에서 원문을 복사합니다. Freshet 소스 공개 범위와 외부 구성 요소의 사용권은 별개입니다.
+대부분 MIT 또는 Apache-2.0이며, 각 크레이트의 사용권 표기와 원문은 `THIRD-PARTY-NOTICES.txt`에 있습니다. 사용권 파일을 함께 배포하지 않는 크레이트는 사용권 표기에 해당하는 표준 원문을 붙입니다.
+
+## .NET 런타임 (1.x만 해당)
+
+1.x는 .NET 및 Windows Desktop 런타임을 포함한 단일 EXE로 배포되었고, 런타임 패키지의 MIT 사용권과 제3자 고지를 배포 ZIP의 `licenses/`에 포함했습니다. 2.0은 .NET을 사용하지 않습니다.
 
 ## 아이콘
 
