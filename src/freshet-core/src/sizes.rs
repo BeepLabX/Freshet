@@ -55,7 +55,7 @@ pub fn format(amount: Amount) -> String {
         (1, if amount.is_zero() { "KB" } else { "B" })
     };
     let tenths = amount.tenths(unit_bytes);
-    if tenths % 10 == 0 { format!("{} {unit}", tenths / 10) } else { format!("{}.{} {unit}", tenths / 10, tenths % 10) }
+    if tenths.is_multiple_of(10) { format!("{} {unit}", tenths / 10) } else { format!("{}.{} {unit}", tenths / 10, tenths % 10) }
 }
 
 pub fn format_bytes(bytes: u64) -> String {

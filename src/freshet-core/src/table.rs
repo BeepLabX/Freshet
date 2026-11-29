@@ -100,6 +100,8 @@ fn spaced_header_starts(chars: &[char]) -> Vec<usize> {
             i += 1;
             continue;
         }
+        // `i` moves only right before `continue 'outer`, which restarts the scan.
+        #[allow(clippy::mut_range_bound)]
         for j in i..chars.len() {
             if chars[j].is_whitespace() {
                 continue;
@@ -180,7 +182,7 @@ pub fn upgrades(text: &str) -> Upgrades {
         if packages.iter().any(|p| p.id == c[1] && p.source == c[4]) {
             continue;
         }
-        packages.push(Package { name: c[0].clone(), id: c[1].clone(), installed: c[2].clone(), available: c[3].clone(), source: c[4].clone(), ..Default::default() });
+        packages.push(Package { name: c[0].clone(), id: c[1].clone(), installed: c[2].clone(), available: c[3].clone(), source: c[4].clone() });
     }
     Upgrades { packages, skipped, had_table }
 }

@@ -161,7 +161,7 @@ impl Storage {
             }
             result.push(entry);
         }
-        result.sort_by(|a, b| b.started.cmp(&a.started));
+        result.sort_by_key(|e| std::cmp::Reverse(e.started));
         result
     }
 }

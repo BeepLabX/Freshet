@@ -2,6 +2,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use crate::model::{HistoryEntry, Package, now};
@@ -11,7 +12,7 @@ use crate::winget::{CommandResult, hex, upgrade_arguments};
 
 /// The process boundary, faked in tests so no real installer ever runs.
 pub trait Commands {
-    fn run(&self, args: &[String], progress: &mut dyn FnMut(&str), timeout: Duration) -> Result<CommandResult, Box<dyn std::error::Error + Send + Sync>>;
+    fn run(&self, args: &[String], progress: &mut dyn FnMut(&str), timeout: Duration, cancel: &AtomicBool) -> Result<CommandResult, Box<dyn std::error::Error + Send + Sync>>;
     fn installed_version(&self, p: &Package) -> Result<String, Box<dyn std::error::Error + Send + Sync>>;
 }
 
@@ -37,6 +38,7 @@ fn is_reboot(code: i32) -> bool {
 
 /// Updates one package. An error before the installer starts (history or log
 /// not writable) is returned as is; after that, every outcome is recorded.
+/// An update is never cancelled once its installer runs; only the timeout ends it.
 pub fn execute(storage: &Storage, commands: &dyn Commands, p: &Package, silent: bool, hooks: Hooks) -> io::Result<HistoryEntry> {
     let mut entry = HistoryEntry::for_package(p);
     entry.log_file = storage.log_path(&entry.record_id).to_string_lossy().into_owned();
@@ -52,7 +54,7 @@ pub fn execute(storage: &Storage, commands: &dyn Commands, p: &Package, silent: 
         let result = commands.run(&args, &mut |text| {
             let _ = append(&log, text);
             (hooks.progress)(text);
-        }, Duration::from_secs(60 * 60))?;
+        }, Duration::from_secs(60 * 60), &AtomicBool::new(false))?;
         entry.exit_code = Some(result.exit_code);
         append(&log, &format!("\n[winget 종료 코드] {}\n", hex(result.exit_code)))?;
         if result.exit_code == 0 || is_reboot(result.exit_code) {

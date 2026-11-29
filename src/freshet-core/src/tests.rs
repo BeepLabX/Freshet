@@ -177,7 +177,7 @@ fn legacy_settings_keep_original_bytes_as_backup() {
 fn csharp_written_preferences_are_read() {
     // Bytes as System.Text.Json writes them in 1.x (non-ASCII escaped, indented).
     let written = "{\n  \"ReduceMotion\": false,\n  \"SilentInstall\": true,\n  \"ScanOnLaunch\": true,\n  \"LastScan\": \"\\uC624\\uB298 09:12\",\n  \"ExcludedIds\": [\n    \"winget/Git.Git\"\n  ],\n  \"HiddenPackages\": [\n    {\n      \"Name\": \"\\uCE74\\uCE74\\uC624\\uD1A1\",\n      \"Id\": \"Kakao.KakaoTalk\",\n      \"Source\": \"winget\"\n    }\n  ]\n}";
-    let p = Preferences::parse(&format!("\u{FEFF}{written}").trim_start_matches('\u{FEFF}')).unwrap();
+    let p = Preferences::parse(format!("\u{FEFF}{written}").trim_start_matches('\u{FEFF}')).unwrap();
     assert_eq!(p.last_scan, "오늘 09:12");
     assert_eq!(p.hidden_packages[0].name, "카카오톡");
     assert_eq!(p.excluded_ids, ["winget/Git.Git"]);
@@ -258,7 +258,7 @@ struct TestCommands {
 }
 
 impl Commands for TestCommands {
-    fn run(&self, _: &[String], progress: &mut dyn FnMut(&str), _: Duration) -> Result<CommandResult, Box<dyn std::error::Error + Send + Sync>> {
+    fn run(&self, _: &[String], progress: &mut dyn FnMut(&str), _: Duration, _: &std::sync::atomic::AtomicBool) -> Result<CommandResult, Box<dyn std::error::Error + Send + Sync>> {
         if *self.fail.borrow() {
             return Err("simulated process launch error".into());
         }
@@ -376,4 +376,165 @@ fn installed_version_from_list_output() {
     let p = Package { id: "Git.Git".into(), source: "winget".into(), ..Default::default() };
     let r = CommandResult { exit_code: 0, output: "Name Id      Version\n--------------------\nGit  git.git 2.55.0.5\n".into(), error: String::new() };
     assert_eq!(winget::installed_version(&p, &r), "2.55.0.5");
+}
+
+mod metadata {
+    use std::cell::{Cell, RefCell};
+    use std::net::IpAddr;
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+
+    use url::Url;
+
+    use crate::engine::Commands;
+    use crate::metadata::{DownloadMetadata, Head, HeadResponse, ProbeError, is_public_address, is_safe_url, parse_installer_url, probe};
+    use crate::model::Package;
+    use crate::winget::CommandResult;
+
+    fn response(status: u16, length: Option<u64>, kind: &str) -> HeadResponse {
+        HeadResponse { status, location: None, content_type: Some(kind.into()), content_length: length }
+    }
+
+    /// Records each request; the fake has no way to return a body, like 1.x's NeverReadContent.
+    struct FakeHeaders<F: Fn(&Url) -> Result<HeadResponse, String>> {
+        factory: F,
+        urls: RefCell<Vec<String>>,
+    }
+    impl<F: Fn(&Url) -> Result<HeadResponse, String>> FakeHeaders<F> {
+        fn new(factory: F) -> Self {
+            Self { factory, urls: RefCell::new(Vec::new()) }
+        }
+    }
+    impl<F: Fn(&Url) -> Result<HeadResponse, String>> Head for FakeHeaders<F> {
+        fn head(&self, url: &Url, _: Duration) -> Result<HeadResponse, String> {
+            self.urls.borrow_mut().push(url.to_string());
+            (self.factory)(url)
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeShow {
+        calls: Cell<usize>,
+        exit: i32,
+        last: RefCell<Vec<String>>,
+    }
+    impl Commands for FakeShow {
+        fn run(&self, args: &[String], _: &mut dyn FnMut(&str), _: Duration, _: &AtomicBool) -> Result<CommandResult, Box<dyn std::error::Error + Send + Sync>> {
+            self.calls.set(self.calls.get() + 1);
+            *self.last.borrow_mut() = args.to_vec();
+            Ok(CommandResult { exit_code: self.exit, output: "Installer Url: https://downloads.test/setup.exe\n".into(), error: String::new() })
+        }
+        fn installed_version(&self, _: &Package) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+            Ok(String::new())
+        }
+    }
+
+    fn no() -> AtomicBool {
+        AtomicBool::new(false)
+    }
+    fn url(s: &str) -> Url {
+        Url::parse(s).unwrap()
+    }
+
+    #[test]
+    fn installer_url_and_address_policy() {
+        assert_eq!(parse_installer_url("Publisher Url: https://wrong.test/\n  Installer Url: https://downloads.test/setup.exe\n").unwrap().host_str(), Some("downloads.test"), "Only the labelled installer URL is parsed");
+        assert_eq!(parse_installer_url("  설치 관리자 URL: https://downloads.test/setup.exe\r\n").unwrap().path(), "/setup.exe", "Korean installer URL field");
+        assert!(parse_installer_url("Release Notes Url: https://wrong.test/").is_none(), "Homepages and release notes cannot become installer estimates");
+        assert!(!is_safe_url(&url("http://downloads.test/a")) && !is_safe_url(&url("https://127.0.0.1/a")) && !is_safe_url(&url("https://user:password@downloads.test/a")), "HTTP, private targets and credential-bearing URLs rejected");
+        assert!(!is_safe_url(&url("https://localhost/a")) && !is_safe_url(&url("https://printer.local/a")) && !is_safe_url(&url("https://downloads.test:8443/a")));
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        assert!(!is_public_address(ip("::ffff:192.168.1.1")) && !is_public_address(ip("fe80::1")) && is_public_address(ip("8.8.8.8")), "DNS connection policy covers IPv4-mapped and link-local addresses");
+        for private in ["10.1.2.3", "172.16.0.1", "172.31.255.255", "100.64.0.1", "198.18.0.1", "169.254.1.1", "224.0.0.1", "0.1.2.3", "::1", "::", "fc00::1", "ff02::1"] {
+            assert!(!is_public_address(ip(private)), "{private}");
+        }
+        for public in ["172.32.0.1", "100.128.0.1", "2606:4700::1111"] {
+            assert!(is_public_address(ip(public)), "{public}");
+        }
+    }
+
+    #[test]
+    fn estimate_cache_and_exact_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let handler = FakeHeaders::new(|_| Ok(response(200, Some(66_837_216), "application/octet-stream")));
+        let commands = FakeShow::default();
+        let mut p = Package { name: "Git".into(), id: "Git.Git".into(), source: "winget".into(), installed: "1.0".into(), available: "2.0".into() };
+        let service = DownloadMetadata::new(Some(dir.path().into()), "X64|ko-KR|10.0.26100");
+        let estimate = service.estimate(&commands, &handler, &p, &no()).unwrap();
+        assert!(estimate.bytes == Some(66_837_216) && handler.urls.borrow().len() == 1, "Successful HEAD estimate reads no installer body");
+        let last = commands.last.borrow().clone();
+        assert!(last.contains(&"--exact".into()) && last[last.iter().position(|a| a == "--version").unwrap() + 1] == "2.0", "Metadata query uses the selected exact target version");
+        service.estimate(&commands, &handler, &p, &no()).unwrap();
+        assert_eq!(commands.calls.get(), 1, "Unchanged package uses the local size cache");
+        p.available = "3.0".into();
+        service.estimate(&commands, &handler, &p, &no()).unwrap();
+        assert_eq!(commands.calls.get(), 2, "Changing target version invalidates the size cache");
+        p.installed = "1.1".into();
+        service.estimate(&commands, &handler, &p, &no()).unwrap();
+        assert_eq!(commands.calls.get(), 3, "Changing installed context invalidates the size cache");
+
+        let cached = FakeShow::default();
+        let offline = FakeHeaders::new(|_| panic!("Network should not be used"));
+        let restarted = DownloadMetadata::new(Some(dir.path().into()), "X64|ko-KR|10.0.26100");
+        assert!(restarted.estimate(&cached, &offline, &p, &no()).unwrap().bytes == Some(66_837_216) && cached.calls.get() == 0, "Successful size cache survives an app restart");
+
+        let failing = FakeShow { exit: 1, ..Default::default() };
+        let none = FakeHeaders::new(|_| panic!("No request expected"));
+        assert_eq!(DownloadMetadata::new(None, "").estimate(&failing, &none, &p, &no()).unwrap().bytes, None, "winget show failure does not trigger an unrelated network probe");
+    }
+
+    #[test]
+    fn csharp_written_cache_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = crate::model::dotnet_time::format(&chrono::Utc::now().fixed_offset());
+        std::fs::write(dir.path().join("download-size-cache-v1.json"), format!(r#"[{{"Key":"WINGET|Git.Git|1.0|2.0|ctx","Bytes":42,"CheckedAt":"{now}"}},{{"Key":"winget|Old|1|2|ctx","Bytes":1,"CheckedAt":"2020-01-01T00:00:00.0000000+00:00"}}]"#)).unwrap();
+        let service = DownloadMetadata::new(Some(dir.path().into()), "ctx");
+        let p = Package { id: "git.git".into(), source: "winget".into(), installed: "1.0".into(), available: "2.0".into(), ..Default::default() };
+        let none = FakeHeaders::new(|_| panic!("cached"));
+        assert_eq!(service.estimate(&FakeShow::default(), &none, &p, &no()).unwrap().bytes, Some(42), "Cache keys compare ignoring case, as in 1.x");
+    }
+
+    #[test]
+    fn probe_rules() {
+        for (status, length, kind, name) in [
+            (405, None, "application/octet-stream", "HEAD refusal stays unknown and never falls back to GET"),
+            (200, None, "application/octet-stream", "Missing Content-Length stays unknown"),
+            (200, Some(500), "text/html; charset=utf-8", "HTML error pages are not counted as installers"),
+            (200, Some(500), "application/json", "JSON error pages are not counted as installers"),
+        ] {
+            let fake = FakeHeaders::new(move |_| Ok(response(status, length, kind)));
+            assert_eq!(probe(&fake, url("https://downloads.test/a"), &no()).unwrap().bytes, None, "{name}");
+            assert_eq!(fake.urls.borrow().len(), 1, "{name}");
+        }
+        let zero = FakeHeaders::new(|_| Ok(response(200, Some(0), "application/octet-stream")));
+        assert_eq!(probe(&zero, url("https://downloads.test/a"), &no()).unwrap().bytes, Some(0), "Explicit zero Content-Length differs from missing length");
+
+        let redirects = Cell::new(0);
+        let relative = FakeHeaders::new(|_| {
+            redirects.set(redirects.get() + 1);
+            Ok(if redirects.get() == 1 { HeadResponse { location: Some("/final".into()), ..response(302, None, "") } } else { response(200, Some(42_000), "application/octet-stream") })
+        });
+        assert!(probe(&relative, url("https://downloads.test/a"), &no()).unwrap().bytes == Some(42_000) && redirects.get() == 2, "Relative HTTPS redirect is resolved without a body download");
+        assert_eq!(relative.urls.borrow()[1], "https://downloads.test/final");
+
+        let private = FakeHeaders::new(|_| Ok(HeadResponse { location: Some("https://192.168.1.1/a".into()), ..response(302, None, "") }));
+        assert!(probe(&private, url("https://downloads.test/a"), &no()).unwrap().bytes.is_none() && private.urls.borrow().len() == 1, "Private redirect is blocked before making another request");
+        let downgrade = FakeHeaders::new(|_| Ok(HeadResponse { location: Some("http://downloads.test/a".into()), ..response(301, None, "") }));
+        assert!(probe(&downgrade, url("https://downloads.test/a"), &no()).unwrap().bytes.is_none() && downgrade.urls.borrow().len() == 1, "HTTPS to HTTP redirect is blocked");
+        let looping = FakeHeaders::new(|_| Ok(HeadResponse { location: Some("/again".into()), ..response(307, None, "") }));
+        assert!(probe(&looping, url("https://downloads.test/a"), &no()).unwrap().note.contains("이동 횟수") && looping.urls.borrow().len() == 6, "At most six hops");
+
+        let cancelled = AtomicBool::new(true);
+        let any = FakeHeaders::new(|_| Ok(response(200, Some(1), "application/octet-stream")));
+        assert_eq!(probe(&any, url("https://downloads.test/a"), &cancelled), Err(ProbeError::Cancelled), "Metadata probes honor cancellation");
+        assert!(any.urls.borrow().is_empty());
+    }
+}
+
+#[cfg(feature = "net")]
+#[test]
+fn real_client_refuses_to_connect_to_local_names() {
+    use crate::metadata::Head;
+    let err = crate::net::HttpHead::default().head(&url::Url::parse("https://localhost/a").unwrap(), Duration::from_secs(5)).unwrap_err();
+    assert!(err.contains("공개 배포 서버 주소만"), "{err}");
 }

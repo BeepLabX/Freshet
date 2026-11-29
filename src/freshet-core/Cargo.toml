@@ -7,6 +7,11 @@ publish.workspace = true
 
 # Platform-neutral logic ported from the C# 1.x app: winget table parsing,
 # result classification, sizes, settings and history storage.
+[features]
+# The real HTTP client for size estimates. Off only to type-check on hosts without a C toolchain for the target.
+default = ["net"]
+net = ["dep:ureq"]
+
 [dependencies]
 regex = { version = "1.13", default-features = false, features = ["std", "unicode-perl", "unicode-case"] }
 serde = { version = "1", features = ["derive"] }
@@ -14,6 +19,11 @@ serde_json = "1"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 uuid = { version = "1.29", features = ["v4"] }
 unicode-general-category = "1.1"
+url = "2.5.9"
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls", "platform-verifier"], optional = true }
 
 [dev-dependencies]
 tempfile = "3"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Registry"] }
