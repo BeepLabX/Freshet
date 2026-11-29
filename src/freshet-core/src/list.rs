@@ -1,0 +1,284 @@
+//! The updates list and the update queue, without any UI. Port of the list
+//! logic in 1.x `MainWindow`: holds, hiding, filtering, the header checkbox,
+//! carrying the last outcome over a rescan, and the queue summary.
+
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use crate::engine::{self, Commands, Hooks};
+use crate::model::{HiddenPackage, HistoryEntry, Package, Preferences, Tone};
+use crate::sizes::{self, SizeState};
+use crate::storage::Storage;
+use crate::table::same_name;
+
+pub const SIZE_PENDING_NOTE: &str = "설치 파일의 예상 용량을 조회합니다. 추가 다운로드와 의존 패키지는 포함되지 않을 수 있습니다.";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Row {
+    pub package: Package,
+    /// Position in winget's output; the list keeps that order.
+    pub order: usize,
+    pub selected: bool,
+    pub hidden: bool,
+    pub excluded: bool,
+    pub status: String,
+    pub tone: Tone,
+    pub size: SizeState,
+    pub size_note: String,
+}
+
+impl Row {
+    pub fn can_select(&self) -> bool {
+        !self.excluded && !self.hidden
+    }
+
+    pub fn set_status(&mut self, text: &str, tone: Tone) {
+        self.status = text.into();
+        self.tone = tone;
+    }
+
+    pub fn set_outcome(&mut self, h: &HistoryEntry) {
+        self.set_status(h.outcome_text(), h.tone());
+    }
+
+    fn set_held(&mut self, held: bool) {
+        self.excluded = held;
+        if held {
+            self.selected = false;
+            self.set_status("보류됨", Tone::Muted);
+        } else {
+            self.set_status("업데이트 가능", Tone::Success);
+        }
+    }
+
+    pub fn size_text(&self) -> String {
+        match self.size {
+            SizeState::Known(b) => format!("약 {}", sizes::format_bytes(b)),
+            SizeState::Pending => "조회 중…".into(),
+            SizeState::Unavailable => "확인 불가".into(),
+        }
+    }
+}
+
+fn held(prefs: &Preferences, p: &Package) -> bool {
+    let key = p.hold_key();
+    prefs.excluded_ids.iter().any(|k| same_name(k, &key))
+}
+
+fn is_hidden(prefs: &Preferences, p: &Package) -> bool {
+    prefs.hidden_packages.iter().any(|h| h.matches(p))
+}
+
+/// Changes preferences, saves them, and puts them back if the save fails.
+fn save_or_restore(prefs: &mut Preferences, save: &mut dyn FnMut(&Preferences) -> io::Result<()>, change: impl FnOnce(&mut Preferences)) -> io::Result<()> {
+    let previous = prefs.clone();
+    change(prefs);
+    save(prefs).inspect_err(|_| *prefs = previous)
+}
+
+#[derive(Debug, Default)]
+pub struct UpdateList {
+    pub rows: Vec<Row>,
+}
+
+impl UpdateList {
+    /// The rows for a fresh scan. A package whose last attempt at this very
+    /// version change did not succeed shows that outcome again.
+    pub fn from_scan(packages: Vec<Package>, prefs: &Preferences, history: &[HistoryEntry]) -> Self {
+        let rows = packages
+            .into_iter()
+            .enumerate()
+            .map(|(order, package)| {
+                let mut row = Row { hidden: is_hidden(prefs, &package), excluded: false, selected: false, order, status: String::new(), tone: Tone::Success, size: SizeState::Pending, size_note: SIZE_PENDING_NOTE.into(), package };
+                row.set_held(held(prefs, &row.package));
+                if !row.excluded {
+                    // History is newest first; only the latest attempt for this package counts.
+                    let p = &row.package;
+                    if let Some(last) = history.iter().find(|h| same_name(&h.id, &p.id) && same_name(&h.source, &p.source))
+                        && last.before == p.installed
+                        && last.target == p.available
+                        && last.outcome != "success"
+                    {
+                        row.set_outcome(last);
+                    }
+                }
+                row
+            })
+            .collect();
+        Self { rows }
+    }
+
+    /// Rows on screen for a search, in display order: held rows last.
+    pub fn visible(&self, query: &str) -> Vec<usize> {
+        let query = query.to_lowercase();
+        let mut shown: Vec<usize> = (0..self.rows.len())
+            .filter(|&i| {
+                let r = &self.rows[i];
+                !r.hidden && (query.is_empty() || r.package.name.to_lowercase().contains(&query) || r.package.id.to_lowercase().contains(&query))
+            })
+            .collect();
+        shown.sort_by_key(|&i| (self.rows[i].excluded, self.rows[i].order));
+        shown
+    }
+
+    /// The header checkbox over the visible selectable rows: `None` is partial.
+    pub fn header(&self, query: &str) -> Option<bool> {
+        let selectable: Vec<_> = self.visible(query).into_iter().map(|i| &self.rows[i]).filter(|r| r.can_select()).collect();
+        if selectable.is_empty() || selectable.iter().all(|r| !r.selected) {
+            Some(false)
+        } else if selectable.iter().all(|r| r.selected) {
+            Some(true)
+        } else {
+            None
+        }
+    }
+
+    /// Selects every visible selectable row, or clears them if all were selected.
+    pub fn toggle_all(&mut self, query: &str) {
+        let targets: Vec<usize> = self.visible(query).into_iter().filter(|&i| self.rows[i].can_select()).collect();
+        let select = targets.iter().any(|&i| !self.rows[i].selected);
+        for i in targets {
+            self.rows[i].selected = select;
+        }
+    }
+
+    pub fn select(&mut self, i: usize, selected: bool) {
+        if let Some(r) = self.rows.get_mut(i) {
+            r.selected = selected && r.can_select();
+        }
+    }
+
+    pub fn selected(&self) -> Vec<usize> {
+        (0..self.rows.len()).filter(|&i| self.rows[i].selected && self.rows[i].can_select()).collect()
+    }
+
+    pub fn available_count(&self) -> usize {
+        self.rows.iter().filter(|r| !r.hidden).count()
+    }
+
+    pub fn size_summary(&self) -> String {
+        sizes::summary(self.rows.iter().filter(|r| !r.hidden).map(|r| r.size))
+    }
+
+    pub fn toggle_hold(&mut self, i: usize, prefs: &mut Preferences, save: &mut dyn FnMut(&Preferences) -> io::Result<()>) -> io::Result<()> {
+        let row = &self.rows[i];
+        let key = row.package.hold_key();
+        let hold = !row.excluded;
+        save_or_restore(prefs, save, |p| {
+            p.excluded_ids.retain(|k| !same_name(k, &key));
+            if hold {
+                p.excluded_ids.push(key.clone());
+            }
+        })?;
+        self.rows[i].set_held(hold);
+        Ok(())
+    }
+
+    pub fn hide(&mut self, i: usize, prefs: &mut Preferences, save: &mut dyn FnMut(&Preferences) -> io::Result<()>) -> io::Result<()> {
+        if self.rows[i].hidden {
+            return Ok(());
+        }
+        let p = &self.rows[i].package;
+        let entry = HiddenPackage { name: p.name.clone(), id: p.id.clone(), source: p.source.clone() };
+        save_or_restore(prefs, save, |p| p.hidden_packages.push(entry))?;
+        let row = &mut self.rows[i];
+        row.hidden = true;
+        row.selected = false;
+        Ok(())
+    }
+
+    /// Unhides entries, including ones the current scan does not list. A
+    /// restored row keeps its hold and stays unselected.
+    pub fn restore_hidden(&mut self, entries: &[HiddenPackage], prefs: &mut Preferences, save: &mut dyn FnMut(&Preferences) -> io::Result<()>) -> io::Result<()> {
+        save_or_restore(prefs, save, |p| {
+            for e in entries {
+                if let Some(at) = p.hidden_packages.iter().position(|h| h == e) {
+                    p.hidden_packages.remove(at);
+                }
+            }
+        })?;
+        for r in &mut self.rows {
+            r.hidden = is_hidden(prefs, &r.package);
+            if r.hidden {
+                r.selected = false;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn clear_holds(&mut self, prefs: &mut Preferences, save: &mut dyn FnMut(&Preferences) -> io::Result<()>) -> io::Result<()> {
+        save_or_restore(prefs, save, |p| p.excluded_ids.clear())?;
+        for r in &mut self.rows {
+            r.set_held(false);
+        }
+        Ok(())
+    }
+}
+
+/// Counts for the result line under the queue.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tally {
+    pub total: usize,
+    pub done: usize,
+    pub succeeded: usize,
+    pub restart: usize,
+    pub needs_check: usize,
+    pub failed: usize,
+}
+
+impl Tally {
+    fn record(&mut self, outcome: &str) {
+        self.done += 1;
+        match outcome {
+            "success" => self.succeeded += 1,
+            "failed" => self.failed += 1,
+            "app-restart" => self.restart += 1,
+            _ => self.needs_check += 1,
+        }
+    }
+
+    pub fn summary(&self) -> String {
+        let mut s = format!("완료 {}개 · 앱 재시작 필요 {}개 · 적용 확인 필요 {}개 · 실패 {}개", self.succeeded, self.restart, self.needs_check, self.failed);
+        if self.done < self.total {
+            s.push_str(&format!(" · 미실행 {}개", self.total - self.done));
+        }
+        s
+    }
+}
+
+pub enum QueueEvent<'a> {
+    /// The package at this queue position is about to run.
+    Next(usize),
+    Started(&'a HistoryEntry),
+    Progress(&'a str),
+    Verifying,
+    Finished(usize, &'a HistoryEntry),
+}
+
+/// Runs the queue one package at a time. `stop` ends it after the current
+/// package; an installer that has started is never interrupted. An error
+/// writing history stops the queue and is returned with the tally.
+pub fn run_queue(storage: &Storage, commands: &dyn Commands, queue: &[Package], silent: bool, stop: &AtomicBool, delay: &dyn Fn(), events: &mut dyn FnMut(QueueEvent)) -> (Tally, Option<String>) {
+    let mut tally = Tally { total: queue.len(), ..Default::default() };
+    for (i, p) in queue.iter().enumerate() {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        events(QueueEvent::Next(i));
+        let events = std::cell::RefCell::new(&mut *events);
+        let result = engine::execute(storage, commands, p, silent, Hooks {
+            started: &mut |h| (events.borrow_mut())(QueueEvent::Started(h)),
+            progress: &mut |t| (events.borrow_mut())(QueueEvent::Progress(t)),
+            verifying: &mut || (events.borrow_mut())(QueueEvent::Verifying),
+            delay,
+        });
+        match result {
+            Ok(entry) => {
+                tally.record(&entry.outcome);
+                (events.borrow_mut())(QueueEvent::Finished(i, &entry));
+            }
+            Err(e) => return (tally, Some(format!("기록 저장 또는 실행 오류로 대기열을 중지했습니다: {e}"))),
+        }
+    }
+    (tally, None)
+}

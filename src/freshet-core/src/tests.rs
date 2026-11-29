@@ -538,3 +538,158 @@ fn real_client_refuses_to_connect_to_local_names() {
     let err = crate::net::HttpHead::default().head(&url::Url::parse("https://localhost/a").unwrap(), Duration::from_secs(5)).unwrap_err();
     assert!(err.contains("공개 배포 서버 주소만"), "{err}");
 }
+
+/// `PackageManagementTests.cs` and `QueueTests.cs`, minus what only the WPF
+/// window can show (row heights, menus, screenshots).
+mod list {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::*;
+    use crate::list::{QueueEvent, UpdateList, run_queue};
+    use crate::model::Tone;
+
+    fn package(id: &str, source: &str) -> Package {
+        Package { name: id.into(), id: id.into(), source: source.into(), installed: "1".into(), available: "2".into() }
+    }
+
+    fn saving(storage: &Storage) -> impl FnMut(&Preferences) -> std::io::Result<()> + '_ {
+        |p| storage.save_preferences(p)
+    }
+
+    #[test]
+    fn package_management() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = store(&dir, "preview-data");
+        let mut prefs = Preferences::default();
+        let mut list = UpdateList::from_scan(vec![package("Visible.A", "winget"), package("Visible.B", "winget"), package("Other.C", "winget")], &prefs, &[]);
+        list.toggle_hold(1, &mut prefs, &mut saving(&storage)).unwrap();
+        list.toggle_all("Visible");
+        let sel = |l: &UpdateList| l.rows.iter().map(|r| r.selected).collect::<Vec<_>>();
+        assert!(sel(&list) == [true, false, false] && list.header("Visible") == Some(true), "Header selects filtered eligible apps and excludes held apps");
+        assert_eq!(list.header(""), None, "Header shows partial selection after the filter changes");
+        list.toggle_all("");
+        assert_eq!(sel(&list), [true, false, true], "Header selects all eligible apps from a partial selection");
+        list.toggle_all("");
+        assert!(sel(&list) == [false, false, false] && list.header("") == Some(false), "Header clears all visible eligible selections");
+        assert_eq!(list.visible(""), [0, 2, 1], "Held rows sort after the others");
+        assert_eq!(list.rows[1].status, "보류됨");
+
+        list.hide(1, &mut prefs, &mut saving(&storage)).unwrap();
+        assert_eq!(list.visible(""), [0, 2], "Hide removes an app from the update list and adds it to the manager");
+        list.select(0, true);
+        list.hide(0, &mut prefs, &mut saving(&storage)).unwrap();
+        assert!(!list.rows[0].selected && !list.rows[0].can_select() && list.available_count() == 1 && list.selected().is_empty(), "Hiding a selected app updates selection and visible counts");
+
+        let persisted = storage.read_preferences().unwrap();
+        assert!(persisted.hidden_packages.len() == 2 && persisted.excluded_ids.len() == 1, "Hidden and held settings persist independently");
+        assert!(storage.root().join("preferences.json.bak").exists(), "Preference writes retain the previous file as a backup");
+
+        let mut prefs = persisted.clone();
+        let mut fresh = UpdateList::from_scan(vec![package("visible.a", "WINGET"), package("Visible.A", "msstore"), package("Visible.B", "winget")], &prefs, &[]);
+        assert!(fresh.visible("") == [1], "Reload and scan exclude hidden identities case-insensitively without hiding another source");
+        let b = persisted.hidden_packages.iter().find(|h| h.id == "Visible.B").unwrap().clone();
+        fresh.restore_hidden(&[b], &mut prefs, &mut saving(&storage)).unwrap();
+        let released = &fresh.rows[2];
+        assert!(released.excluded && !released.selected && !released.hidden, "Unhiding retains the original hold and does not select the app");
+        let mut empty = UpdateList::from_scan(Vec::new(), &prefs, &[]);
+        assert_eq!(prefs.hidden_packages.len(), 1, "Hidden manager retains packages absent from the current winget result");
+        let all = prefs.hidden_packages.clone();
+        empty.restore_hidden(&all, &mut prefs, &mut saving(&storage)).unwrap();
+        assert!(storage.read_preferences().unwrap().hidden_packages.is_empty(), "Restore all clears persisted hidden identities even when packages are absent");
+
+        fresh.clear_holds(&mut prefs, &mut saving(&storage)).unwrap();
+        assert!(fresh.rows.iter().all(|r| !r.excluded && r.status == "업데이트 가능") && storage.read_preferences().unwrap().excluded_ids.is_empty());
+    }
+
+    #[test]
+    fn failed_save_rolls_back() {
+        let mut prefs = Preferences::default();
+        let mut list = UpdateList::from_scan(vec![package("A", "winget")], &prefs, &[]);
+        let mut fail = |_: &Preferences| Err(std::io::Error::other("disk full"));
+        assert!(list.toggle_hold(0, &mut prefs, &mut fail).is_err());
+        assert!(list.hide(0, &mut prefs, &mut fail).is_err());
+        assert!(prefs == Preferences::default() && !list.rows[0].excluded && !list.rows[0].hidden, "A failed save changes neither the settings nor the list");
+    }
+
+    #[test]
+    fn rescan_carries_the_last_outcome() {
+        let prefs = Preferences::default();
+        let attempt = |outcome: &str, before: &str| HistoryEntry { id: "a".into(), source: "WINGET".into(), before: before.into(), target: "2".into(), outcome: outcome.into(), ..Default::default() };
+        let list = UpdateList::from_scan(vec![package("A", "winget")], &prefs, &[attempt("app-restart", "1"), attempt("failed", "1")]);
+        assert!(list.rows[0].status == "앱 재시작 필요" && list.rows[0].tone == Tone::Warning, "The newest attempt at the same version change shows again");
+        let list = UpdateList::from_scan(vec![package("A", "winget")], &prefs, &[attempt("failed", "0.9")]);
+        assert_eq!(list.rows[0].status, "업데이트 가능", "An attempt at another version change does not");
+        let list = UpdateList::from_scan(vec![package("A", "winget")], &prefs, &[attempt("success", "1")]);
+        assert_eq!(list.rows[0].status, "업데이트 가능");
+    }
+
+    #[derive(Default)]
+    struct QueueCommands {
+        calls: RefCell<usize>,
+    }
+
+    impl Commands for QueueCommands {
+        fn run(&self, args: &[String], progress: &mut dyn FnMut(&str), _: Duration, _: &AtomicBool) -> Result<CommandResult, Box<dyn std::error::Error + Send + Sync>> {
+            let id = &args[args.iter().position(|a| a == "--id").unwrap() + 1];
+            *self.calls.borrow_mut() += 1;
+            progress("Downloading\r 12 MB / 24 MB");
+            Ok(match id.as_str() {
+                "Restart" => CommandResult { exit_code: 0, output: "설치되었습니다. 업그레이드를 완료하려면 애플리케이션을 다시 시작하세요.".into(), error: String::new() },
+                "Failure" => CommandResult { exit_code: -1, output: String::new(), error: "simulated installer failure".into() },
+                _ => CommandResult { exit_code: 0, output: "Successfully installed".into(), error: String::new() },
+            })
+        }
+        fn installed_version(&self, p: &Package) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+            Ok(if p.id == "Success" { "2.0" } else { "1.0" }.into())
+        }
+    }
+
+    fn queued(id: &str) -> Package {
+        Package { name: id.into(), id: id.into(), source: "winget".into(), installed: "1.0".into(), available: "2.0".into() }
+    }
+
+    #[test]
+    fn queue() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = store(&dir, "queue-data");
+        let fake = QueueCommands::default();
+        let queue = [queued("Success"), queued("Restart"), queued("Failure")];
+        let mut progress = UpdateProgress::default();
+        let mut history = Vec::new();
+        let (tally, error) = run_queue(&storage, &fake, &queue, true, &AtomicBool::new(false), &|| {}, &mut |e| match e {
+            QueueEvent::Progress(t) => progress.feed(t),
+            QueueEvent::Finished(_, h) => history.insert(0, h.clone()),
+            _ => {}
+        });
+        assert_eq!(progress.snapshot().0, "다운로드 중", "Live queue displays parsed download stage");
+        assert!(error.is_none() && tally.summary().contains("완료 1개 · 앱 재시작 필요 1개"), "Batch summary separates confirmed installs from pending activation");
+        assert_eq!(tally.summary(), "완료 1개 · 앱 재시작 필요 1개 · 적용 확인 필요 0개 · 실패 1개");
+
+        // The automatic rescan no longer lists the installed package.
+        let list = UpdateList::from_scan(vec![queued("Restart"), queued("Failure")], &Preferences::default(), &history);
+        assert!(list.rows.len() == 2 && list.rows.iter().all(|r| r.package.id != "Success"), "Automatic scan removes the installed package from the update list");
+        assert!(list.rows.iter().all(|r| !r.selected), "Refreshed candidates require a new explicit selection");
+        assert_eq!(list.rows[0].status, "앱 재시작 필요", "Pending activation remains in refreshed list with actionable status");
+        assert_eq!(list.rows[1].status, "실패", "Failed package remains in refreshed list");
+
+        let fake = QueueCommands::default();
+        let stop = AtomicBool::new(false);
+        let (tally, _) = run_queue(&storage, &fake, &[queued("Success"), queued("Failure")], true, &stop, &|| {}, &mut |e| {
+            if let QueueEvent::Started(_) = e {
+                stop.store(true, Ordering::Relaxed);
+            }
+        });
+        assert!(*fake.calls.borrow() == 1 && tally.summary().contains("미실행 1개"), "Stop finishes current app and skips remainder");
+    }
+
+    #[test]
+    fn queue_stops_when_history_cannot_be_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = store(&dir, "broken");
+        fs::remove_dir_all(storage.root().join("history")).unwrap();
+        fs::write(storage.root().join("history"), "").unwrap();
+        let fake = QueueCommands::default();
+        let (tally, error) = run_queue(&storage, &fake, &[queued("Success")], true, &AtomicBool::new(false), &|| {}, &mut |_| {});
+        assert!(error.is_some() && *fake.calls.borrow() == 0 && tally.done == 0, "No installer starts when history cannot be saved");
+    }
+}

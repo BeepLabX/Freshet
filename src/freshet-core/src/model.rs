@@ -74,6 +74,8 @@ pub enum Tone {
     Danger,
     Accent,
     Warning,
+    /// Neutral status text, such as a held package.
+    Muted,
 }
 
 /// One update attempt, stored as history/<RecordId>.json.
