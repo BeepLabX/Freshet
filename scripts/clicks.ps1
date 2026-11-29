@@ -57,10 +57,20 @@ public static class Clicker {
 '@
 $null = [Clicker]::SetProcessDPIAware()
 $A = [Windows.Automation.AutomationElement]
-$Scope = [Windows.Automation.TreeScope]::Descendants
+# Walks the control view like uia-dump.ps1; property-condition searches came back empty here.
 function Find($root, $type) {
-    $cond = New-Object Windows.Automation.PropertyCondition($A::ControlTypeProperty, $type)
-    @($root.FindAll($Scope, $cond) | Where-Object { -not $_.Current.IsOffscreen -and $_.Current.BoundingRectangle.Width -gt 0 })
+    $walker = [Windows.Automation.TreeWalker]::ControlViewWalker
+    $found = New-Object System.Collections.ArrayList
+    $stack = New-Object System.Collections.Stack
+    $stack.Push($root)
+    while ($stack.Count) {
+        $el = $stack.Pop()
+        if ($el.Current.ControlType -eq $type -and $el.Current.BoundingRectangle.Width -gt 0) { $null = $found.Add($el) }
+        $child = $walker.GetFirstChild($el)
+        while ($null -ne $child) { $stack.Push($child); $child = $walker.GetNextSibling($child) }
+    }
+    # Document order (the stack visits children last-first).
+    @($found | Sort-Object { $_.Current.BoundingRectangle.Y }, { $_.Current.BoundingRectangle.X })
 }
 function Center($el) { $r = $el.Current.BoundingRectangle; @([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)) }
 function Median([object[]]$Values) {
@@ -86,7 +96,10 @@ try {
     Start-Sleep -Seconds 3
     $root = $A::FromHandle($p.MainWindowHandle)
     $tabs = @{}
-    foreach ($t in Find $root ([Windows.Automation.ControlType]::TabItem)) { $tabs[$t.Current.Name] = $t }
+    for ($try = 0; $try -lt 10 -and -not $tabs.Count; $try++) {
+        foreach ($t in Find $root ([Windows.Automation.ControlType]::TabItem)) { $tabs[$t.Current.Name] = $t }
+        if (-not $tabs.Count) { Start-Sleep -Seconds 1 }
+    }
     Write-Output ("tabs: " + (($tabs.Keys | Sort-Object) -join ', '))
     $first = $tabs['앱 업데이트']
     if (-not $first) { throw 'Sidebar tabs not found in the accessibility tree.' }
@@ -117,7 +130,7 @@ try {
     # Back on the update list (the order ends there), toggle one row's checkbox a few times.
     Start-Sleep -Milliseconds 500
     $box = Find $root ([Windows.Automation.ControlType]::CheckBox) |
-        Where-Object { $_.Current.BoundingRectangle.Left -gt $nav.Right } | Select-Object -Skip 1 -First 1
+        Where-Object { $_.Current.BoundingRectangle.Left -gt $nav.Right -and $_.Current.Name -notlike '*전체*' } | Select-Object -First 1
     $checkSamples = @()
     if ($box) {
         $r = $box.Current.BoundingRectangle
