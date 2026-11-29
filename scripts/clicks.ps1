@@ -202,6 +202,13 @@ try {
     Write-Output "F5: $ms ms"
 
     # The queue on preview data with Notepad in front: taskbar progress, then the notification.
+    function Shot($name, $r) {
+        $bmp = New-Object System.Drawing.Bitmap($r.Width, $r.Height)
+        $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($r.Location, [System.Drawing.Point]::Empty, $r.Size); $g.Dispose()
+        $ms = New-Object IO.MemoryStream; $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+        Write-Output "---8<--- $name base64"; [Convert]::ToBase64String($ms.ToArray(), 'InsertLineBreaks'); Write-Output '--->8---'
+    }
+    $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
     # The button ignores clicks while the rescan runs, so click until the review opens.
     $go = Named ([Windows.Automation.ControlType]::Button) '선택한 앱 업데이트'
     $start = $null
@@ -216,6 +223,7 @@ try {
         if (-not $start) {
             $names = (Find $root ([Windows.Automation.ControlType]::Button) | ForEach-Object { $_.Current.Name }) -join ' | '
             Write-Output "Buttons seen: $names"
+            Shot 'review-missing.png' $screen
         }
         $agree = Named ([Windows.Automation.ControlType]::CheckBox) '선택한 패키지와 winget 원본의 사용 조건에 동의합니다.'
         if ($agree) { $xy = Center $agree; $null = [Clicker]::Click($xy[0], $xy[1], $title, 1000) }
@@ -223,13 +231,6 @@ try {
             $xy = Center $start; $null = [Clicker]::Click($xy[0], $xy[1], $title, 1000)
             $note = Start-Process notepad -PassThru
             Start-Sleep -Seconds 2
-            $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-            function Shot($name, $r) {
-                $bmp = New-Object System.Drawing.Bitmap($r.Width, $r.Height)
-                $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($r.Location, [System.Drawing.Point]::Empty, $r.Size); $g.Dispose()
-                $ms = New-Object IO.MemoryStream; $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
-                Write-Output "---8<--- $name base64"; [Convert]::ToBase64String($ms.ToArray(), 'InsertLineBreaks'); Write-Output '--->8---'
-            }
             Shot 'taskbar-running.png' (New-Object System.Drawing.Rectangle(0, ($screen.Bottom - 80), $screen.Width, 80))
             $wait = [Diagnostics.Stopwatch]::StartNew()
             while ((Named ([Windows.Automation.ControlType]::Button) '현재 앱 완료 후 중지') -and $wait.Elapsed.TotalSeconds -lt 180) { Start-Sleep -Milliseconds 500 }
