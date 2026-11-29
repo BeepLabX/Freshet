@@ -1,6 +1,6 @@
 # winget 준비
 
-Freshet은 .NET에서 winget.exe를 직접 실행합니다.
+Freshet은 winget.exe를 직접 실행합니다(창을 띄우지 않고 UTF-8 출력으로 읽음).
 
 | 상황 | 대응 |
 | --- | --- |

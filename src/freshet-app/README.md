@@ -1,4 +1,4 @@
-# Freshet 2.0 (Rust, in progress)
+# Freshet 2.0 app
 
 The Slint app over the Rust core: updates, history, hidden and settings screens, the review dialog and the update queue.
 
@@ -12,4 +12,4 @@ cargo run -p freshet --features verify -- --preview --theme dark --drive upgrade
 
 Slint's software renderer is used: on the CI runner it started faster and used about a quarter of the memory of the Skia build.
 
-The C# 1.x app in `src/Freshet` stays the shipping version until 2.0 passes its checks.
+The C# 1.x source in `src/Freshet` stays until the 2.0 full release, for comparison and compatibility checks only; see the main README.
