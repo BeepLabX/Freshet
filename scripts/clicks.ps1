@@ -101,6 +101,15 @@ try {
         if (-not $tabs.Count) { Start-Sleep -Seconds 1 }
     }
     Write-Output ("tabs: " + (($tabs.Keys | Sort-Object) -join ', '))
+    if (-not $tabs.Count) {
+        $walker = [Windows.Automation.TreeWalker]::ControlViewWalker
+        $c = $walker.GetFirstChild($root); $n = 0
+        while ($null -ne $c -and $n -lt 40) {
+            Write-Output ('  {0} "{1}" {2}' -f $c.Current.ControlType.ProgrammaticName, $c.Current.Name, $c.Current.BoundingRectangle)
+            $c = $walker.GetNextSibling($c); $n++
+        }
+        Write-Output "root: $($root.Current.Name) $($root.Current.BoundingRectangle) children shown: $n"
+    }
     $first = $tabs['앱 업데이트']
     if (-not $first) { throw 'Sidebar tabs not found in the accessibility tree.' }
     $nav = $first.Current.BoundingRectangle
