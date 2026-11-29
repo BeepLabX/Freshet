@@ -53,19 +53,13 @@ jobs:
           cargo build --release -p freshet
           New-Item -ItemType Directory out/software -Force | Out-Null
           Copy-Item target/release/Freshet.exe out/software/
-      - name: Build (Skia renderer)
-        shell: pwsh
-        run: |
-          cargo build --release -p freshet --no-default-features --features skia --target-dir target/skia
-          New-Item -ItemType Directory out/skia -Force | Out-Null
-          Copy-Item target/skia/release/Freshet.exe out/skia/
       - name: Build (screenshot helper)
         shell: pwsh
         run: cargo build --release -p freshet --features verify --target-dir target/verify
       - name: Measure
         shell: pwsh
         run: |
-          foreach ($v in 'software', 'skia') {
+          foreach ($v in 'software') {
             Compress-Archive -Path "out/$v/Freshet.exe" -DestinationPath "out/freshet-$v.zip" -CompressionLevel Optimal
             ./scripts/measure.ps1 -Exe "out/$v/Freshet.exe" -Label "rust-slint-$v" -Package "out/freshet-$v.zip" -Output "rust-$v.json"
           }
@@ -77,6 +71,10 @@ jobs:
             $shot = Join-Path $PWD "shots/updates-$t.png"
             Start-Process target/verify/release/Freshet.exe -ArgumentList '--theme', $t, '--snapshot', $shot -Wait
             Get-Item $shot
+            # Artifacts are not always reachable for review, so the picture also goes to the log.
+            Write-Output "---8<--- $t.png base64"
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($shot), 'InsertLineBreaks')
+            Write-Output "--->8---"
           }
       - name: Accessibility tree
         shell: pwsh

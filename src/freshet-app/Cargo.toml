@@ -14,7 +14,6 @@ default = ["software", "net"]
 # Real size estimates over HTTPS (freshet-core/net).
 net = ["freshet-core/net"]
 software = ["slint/renderer-software"]
-skia = ["slint/renderer-skia"]
 # Writes a PNG of the window for CI review. Never part of a release build.
 verify = ["dep:png"]
 
