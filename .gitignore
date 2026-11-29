@@ -19,3 +19,6 @@ TestResults/
 
 # Raw third-party research is local only
 research/raw/
+
+# Rust build output
+/target/

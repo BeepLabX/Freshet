@@ -24,4 +24,64 @@ jobs:
         run: ./scripts/package.ps1
       - name: Measure
         shell: pwsh
-        run: ./scripts/measure.ps1 -Exe artifacts/publish/win-x64/Freshet.exe -Label csharp-1.0.1 -Package (Get-ChildItem artifacts/releases/*/*.zip).FullName
+        run: |
+          $zip = (Get-ChildItem artifacts/releases -Recurse -Filter *.zip | Select-Object -First 1).FullName
+          ./scripts/measure.ps1 -Exe artifacts/publish/win-x64/Freshet.exe -Label csharp-1.0.1 -Package $zip -Output csharp.json
+      - name: Accessibility tree
+        shell: pwsh
+        run: ./scripts/uia-dump.ps1 -Exe artifacts/publish/win-x64/Freshet.exe | Tee-Object uia-csharp.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: csharp
+          path: |
+            csharp.json
+            uia-csharp.txt
+
+  rust:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        shell: pwsh
+        run: rustup toolchain install stable --profile minimal; rustup default stable; cargo --version
+      - name: Build (software renderer)
+        shell: pwsh
+        run: |
+          cargo build --release -p freshet
+          New-Item -ItemType Directory out/software -Force | Out-Null
+          Copy-Item target/release/Freshet.exe out/software/
+      - name: Build (Skia renderer)
+        shell: pwsh
+        run: |
+          cargo build --release -p freshet --no-default-features --features skia --target-dir target/skia
+          New-Item -ItemType Directory out/skia -Force | Out-Null
+          Copy-Item target/skia/release/Freshet.exe out/skia/
+      - name: Build (screenshot helper)
+        shell: pwsh
+        run: cargo build --release -p freshet --features verify --target-dir target/verify
+      - name: Measure
+        shell: pwsh
+        run: |
+          foreach ($v in 'software', 'skia') {
+            Compress-Archive -Path "out/$v/Freshet.exe" -DestinationPath "out/freshet-$v.zip" -CompressionLevel Optimal
+            ./scripts/measure.ps1 -Exe "out/$v/Freshet.exe" -Label "rust-slint-$v" -Package "out/freshet-$v.zip" -Output "rust-$v.json"
+          }
+      - name: Screenshots
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory shots -Force | Out-Null
+          foreach ($t in 'light', 'dark') {
+            $shot = Join-Path $PWD "shots/updates-$t.png"
+            Start-Process target/verify/release/Freshet.exe -ArgumentList '--theme', $t, '--snapshot', $shot -Wait
+            Get-Item $shot
+          }
+      - name: Accessibility tree
+        shell: pwsh
+        run: ./scripts/uia-dump.ps1 -Exe out/software/Freshet.exe | Tee-Object uia-rust.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust
+          path: |
+            rust-*.json
+            uia-rust.txt
+            shots/
