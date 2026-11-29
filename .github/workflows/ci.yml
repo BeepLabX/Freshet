@@ -1,0 +1,33 @@
+name: ci
+# Every push to a claude/** branch: the core tests and a build of the app.
+# Docs-only changes skip it. The heavier checks have their own workflows:
+# selfupdate and measure run when their code changes and before every release.
+on:
+  push:
+    branches: ['claude/**']
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rust:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ci-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ci-${{ runner.os }}-
+      - name: Toolchain
+        shell: pwsh
+        run: rustup toolchain install stable --profile minimal; rustup default stable
+      - name: Core tests
+        shell: pwsh
+        run: cargo test --locked -p freshet-core --features net
+      - name: Build the app and tools
+        shell: pwsh
+        run: cargo build --locked --workspace --all-features

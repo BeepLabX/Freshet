@@ -1,7 +1,19 @@
 name: selfupdate
+# Runs when the update path changes, by hand, and before every release (release.yml).
 on:
   push:
     branches: ['claude/**']
+    paths:
+      - 'src/freshet-app/src/selfupdate.rs'
+      - 'src/freshet-app/src/main.rs'
+      - 'src/freshet-core/src/feed.rs'
+      - 'src/freshet-core/src/storage.rs'
+      - 'tools/feed-sign/**'
+      - 'scripts/selfupdate-e2e.ps1'
+      - '.github/workflows/selfupdate.yml'
+      - 'Cargo.lock'
+  workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 jobs:
@@ -10,6 +22,14 @@ jobs:
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: selfupdate-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: selfupdate-${{ runner.os }}-
       - uses: actions/setup-dotnet@v4
         with: { dotnet-version: '8.0.x' }
       - name: Tools
@@ -41,9 +61,9 @@ jobs:
         shell: pwsh
         run: |
           $env:FRESHET_UPDATE_PUBKEY = $env:TEST_PUBLIC
-          cargo build --release -p freshet --features verify --target-dir target/e2e
+          cargo build --profile ci -p freshet --features verify
       - name: Install, refuse bad feeds, update
         shell: pwsh
         run: |
           $env:FRESHET_UPDATE_PUBKEY = $env:TEST_PUBLIC
-          ./scripts/selfupdate-e2e.ps1 -Exe target/e2e/release/Freshet.exe -Secret $env:TEST_SECRET -OtherSecret $env:OTHER_SECRET
+          ./scripts/selfupdate-e2e.ps1 -Exe target/ci/Freshet.exe -Secret $env:TEST_SECRET -OtherSecret $env:OTHER_SECRET

@@ -1,7 +1,14 @@
 name: measure
+# By hand, and before every release (release.yml). Measuring on every push only made
+# pull requests wait; run it from the Actions tab after a change that could move the numbers.
 on:
-  push:
-    branches: ['claude/**']
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: 'Also time clicks on this release tag (for example v2.0.0-alpha.1)'
+        required: false
+        default: ''
+  workflow_call:
 permissions:
   contents: read
 jobs:
@@ -44,6 +51,14 @@ jobs:
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: measure-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: measure-${{ runner.os }}-
       - name: Toolchain
         shell: pwsh
         run: rustup toolchain install stable --profile minimal; rustup default stable; cargo --version
@@ -56,9 +71,24 @@ jobs:
           cargo build --release -p freshet
           New-Item -ItemType Directory out/software -Force | Out-Null
           Copy-Item target/release/Freshet.exe out/software/
+      - name: Click response (real mouse clicks on tabs and a checkbox, preview data)
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE: ${{ inputs.baseline }}
+        run: |
+          if ($env:BASELINE) {
+            gh release download $env:BASELINE -R $env:GITHUB_REPOSITORY -p '*-full.nupkg' -D baseline
+            $pkg = Get-ChildItem baseline -Filter *.nupkg | Select-Object -First 1
+            Copy-Item $pkg.FullName baseline/pkg.zip
+            Expand-Archive baseline/pkg.zip baseline/x
+            $old = (Get-ChildItem baseline/x -Recurse -Filter Freshet.exe | Select-Object -First 1).FullName
+            ./scripts/clicks.ps1 -Exe $old -Label $env:BASELINE -Rounds 1 -Output clicks-baseline.json
+          }
+          ./scripts/clicks.ps1 -Exe out/software/Freshet.exe -Label 'this build' -Output clicks.json
       - name: Build (screenshot helper)
         shell: pwsh
-        run: cargo build --release -p freshet --features verify --target-dir target/verify
+        run: cargo build --profile ci -p freshet --features verify
       - name: Measure
         shell: pwsh
         run: |
@@ -84,7 +114,7 @@ jobs:
           }
           foreach ($t in $shots.Keys) {
             $shot = Join-Path $PWD "shots/$t.png"
-            Start-Process target/verify/release/Freshet.exe -ArgumentList (@('--preview', '--snapshot', $shot) + $shots[$t]) -Wait
+            Start-Process target/ci/Freshet.exe -ArgumentList (@('--preview', '--snapshot', $shot) + $shots[$t]) -Wait
             Get-Item $shot
             # Artifacts are not always reachable for review, so the picture also goes to the log.
             Write-Output "---8<--- $t.png base64"
@@ -99,5 +129,6 @@ jobs:
           name: rust
           path: |
             rust-*.json
+            clicks*.json
             uia-rust.txt
             shots/
