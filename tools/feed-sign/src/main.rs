@@ -2,6 +2,7 @@
 //!
 //!   feed-sign keygen                 new key pair (keep the secret out of the repo)
 //!   feed-sign sign releases.win.json writes releases.win.json.sig
+//!   feed-sign public                 prints the public key of FRESHET_FEED_KEY
 //!
 //! `sign` takes the secret seed from FRESHET_FEED_KEY and, when
 //! FRESHET_UPDATE_PUBKEY is set, checks the result against it so a release
@@ -27,12 +28,13 @@ fn main() -> ExitCode {
             println!("secret {}", to_hex(&seed));
             ExitCode::SUCCESS
         }
+        ["public"] => {
+            let Some(pair) = secret_key() else { return ExitCode::FAILURE };
+            println!("{}", to_hex(pair.public_key().as_ref()));
+            ExitCode::SUCCESS
+        }
         ["sign", file] => {
-            let Some(seed) = std::env::var("FRESHET_FEED_KEY").ok().and_then(|k| from_hex(&k)).filter(|k| k.len() == 32) else {
-                eprintln!("FRESHET_FEED_KEY is missing or not a 32-byte hex seed");
-                return ExitCode::FAILURE;
-            };
-            let pair = Ed25519KeyPair::from_seed_unchecked(&seed).expect("32-byte seed");
+            let Some(pair) = secret_key() else { return ExitCode::FAILURE };
             let feed = match std::fs::read(file) {
                 Ok(b) => b,
                 Err(e) => {
@@ -54,8 +56,17 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         _ => {
-            eprintln!("usage: feed-sign keygen | feed-sign sign <releases.win.json>");
+            eprintln!("usage: feed-sign keygen | feed-sign public | feed-sign sign <releases.win.json>");
             ExitCode::FAILURE
         }
     }
+}
+
+/// The release key from FRESHET_FEED_KEY: 64 hex digits (a 32-byte ed25519 seed).
+fn secret_key() -> Option<Ed25519KeyPair> {
+    let seed = std::env::var("FRESHET_FEED_KEY").ok().and_then(|k| from_hex(k.trim())).filter(|k| k.len() == 32);
+    if seed.is_none() {
+        eprintln!("FRESHET_FEED_KEY is missing or not a 32-byte hex seed");
+    }
+    seed.map(|s| Ed25519KeyPair::from_seed_unchecked(&s).expect("32-byte seed"))
 }

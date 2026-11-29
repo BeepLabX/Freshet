@@ -17,6 +17,15 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal; rustup default stable
           dotnet tool install -g vpk --version 1.2.161
+      - name: Release key's public half (once the secret is set)
+        shell: pwsh
+        env:
+          FRESHET_FEED_KEY: ${{ secrets.FRESHET_FEED_KEY }}
+        run: |
+          if (-not $env:FRESHET_FEED_KEY) { Write-Output 'FRESHET_FEED_KEY is not set'; exit 0 }
+          $public = cargo run -q --release -p feed-sign -- public
+          if ($LASTEXITCODE) { throw 'FRESHET_FEED_KEY is not a valid key' }
+          Write-Output "::notice title=release public key::$public"
       - name: Throwaway keys (never the release key)
         shell: pwsh
         run: |
