@@ -3,6 +3,11 @@ name: measure
 # pull requests wait; run it from the Actions tab after a change that could move the numbers.
 on:
   workflow_dispatch:
+    inputs:
+      baseline:
+        description: 'Also time clicks on this release tag (for example v2.0.0-alpha.1)'
+        required: false
+        default: ''
   workflow_call:
 permissions:
   contents: read
@@ -66,6 +71,21 @@ jobs:
           cargo build --release -p freshet
           New-Item -ItemType Directory out/software -Force | Out-Null
           Copy-Item target/release/Freshet.exe out/software/
+      - name: Click response (real mouse clicks on tabs and a checkbox, preview data)
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE: ${{ inputs.baseline }}
+        run: |
+          if ($env:BASELINE) {
+            gh release download $env:BASELINE -R $env:GITHUB_REPOSITORY -p '*-full.nupkg' -D baseline
+            $pkg = Get-ChildItem baseline -Filter *.nupkg | Select-Object -First 1
+            Copy-Item $pkg.FullName baseline/pkg.zip
+            Expand-Archive baseline/pkg.zip baseline/x
+            $old = (Get-ChildItem baseline/x -Recurse -Filter Freshet.exe | Select-Object -First 1).FullName
+            ./scripts/clicks.ps1 -Exe $old -Label $env:BASELINE -Rounds 1 -Output clicks-baseline.json
+          }
+          ./scripts/clicks.ps1 -Exe out/software/Freshet.exe -Label 'this build' -Output clicks.json
       - name: Build (screenshot helper)
         shell: pwsh
         run: cargo build --profile ci -p freshet --features verify
@@ -109,5 +129,6 @@ jobs:
           name: rust
           path: |
             rust-*.json
+            clicks*.json
             uia-rust.txt
             shots/

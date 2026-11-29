@@ -89,6 +89,7 @@ component MenuItem inherits Rectangle {
     Text { x: 12px; text: root.text; color: Theme.text; vertical-alignment: center; accessible-role: none; }
     touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
     focus := FocusScope {
+        focus-on-click: false;
         key-pressed(e) => {
             if (e.text == " " || e.text == "\n") { root.clicked(); return accept; }
             reject
@@ -424,8 +425,9 @@ component HistoryPage inherits VerticalLayout {
                         Text { text: h.outcome; width: 151px; color: Status.color(h.kind); font-size: 12px; vertical-alignment: center; overflow: elide; }
                         Text { text: h.computer; width: 138px; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide; }
                     }
-                    touch := TouchArea { double-clicked => { History.open(i); } }
+                    touch := TouchArea { clicked => { focus.focus(); } double-clicked => { History.open(i); } }
                     focus := FocusScope {
+                        focus-on-click: false;
                         key-pressed(e) => {
                             if (e.text == "\n") { History.open(i); return accept; }
                             reject

@@ -1,5 +1,9 @@
 import { Theme } from "theme.slint";
 
+// Every FocusScope sits above its TouchArea and sets focus-on-click: false. Otherwise a
+// press on an unfocused control only takes focus and never reaches the TouchArea, so
+// each first click (a tab, a button, a checkbox) does nothing.
+
 export component Button inherits Rectangle {
     in property <string> text;
     in property <bool> primary;
@@ -38,6 +42,7 @@ export component Button inherits Rectangle {
         clicked => { root.clicked(); }
     }
     focus := FocusScope {
+        focus-on-click: false;
         enabled: root.enabled;
         key-pressed(e) => {
             if (e.text == " " || e.text == "\n") { root.clicked(); return accept; }
@@ -88,6 +93,7 @@ export component Check inherits Rectangle {
         clicked => { root.toggled(); }
     }
     focus := FocusScope {
+        focus-on-click: false;
         enabled: root.enabled;
         key-pressed(e) => {
             if (e.text == " ") { root.toggled(); return accept; }
@@ -140,6 +146,7 @@ export component NavItem inherits Rectangle {
     }
     touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
     focus := FocusScope {
+        focus-on-click: false;
         key-pressed(e) => {
             if (e.text == " " || e.text == "\n") { root.clicked(); return accept; }
             reject
