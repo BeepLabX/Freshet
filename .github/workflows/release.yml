@@ -1,7 +1,10 @@
 name: release
 # Run by hand from the Actions tab. A pre-release is not offered to installed copies
 # (they read releases/latest, which skips pre-releases); a full release is.
+# A push to a claude/** branch runs everything but the publish step, as a dry run.
 on:
+  push:
+    branches: ['claude/**']
   workflow_dispatch:
     inputs:
       prerelease:
@@ -10,7 +13,7 @@ on:
         default: true
 permissions:
   contents: write
-concurrency: release
+concurrency: release-${{ github.ref }}
 jobs:
   release:
     runs-on: windows-2025
@@ -75,6 +78,7 @@ jobs:
           } | Set-Content releases/SHA256SUMS.txt
           Get-ChildItem releases | Format-Table Name, Length
       - name: Publish
+        if: github.event_name == 'workflow_dispatch'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
