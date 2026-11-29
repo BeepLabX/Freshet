@@ -17,14 +17,14 @@ TEXTS = ("LICENSE", "LICENCE", "COPYING", "NOTICE", "COPYRIGHT")
 
 meta = json.loads(subprocess.run(
     ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", TARGET],
-    check=True, capture_output=True, text=True).stdout)
+    check=True, capture_output=True, text=True, encoding="utf-8").stdout)
 packages = {(p["name"], p["version"]): p for p in meta["packages"]}
 # cargo tree applies the real feature resolution (cargo metadata unifies build
 # tools' features in) and leaves out proc macros, which run only while building.
 tree = subprocess.run(
     ["cargo", "tree", "-p", ROOT, "--locked", "--target", TARGET, "-e", "normal,no-proc-macro",
      "--prefix", "none", "--no-dedupe", "--format", "{p}"],
-    check=True, capture_output=True, text=True).stdout
+    check=True, capture_output=True, text=True, encoding="utf-8").stdout
 shipped = set()
 for line in tree.splitlines():
     parts = line.split()
