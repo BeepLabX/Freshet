@@ -178,3 +178,4 @@ if ($failures) {
     exit 1
 }
 Write-Output 'self-update e2e: all checks passed'
+exit 0  # the last --update-test left exit code 4 behind
