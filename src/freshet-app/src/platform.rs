@@ -282,7 +282,8 @@ mod win {
     const TRAY_ID: u32 = 1;
 
     fn fill(dst: &mut [u16], text: &str) {
-        for (d, c) in dst.iter_mut().zip(text.encode_utf16().take(dst.len() - 1)) {
+        let room = dst.len() - 1;
+        for (d, c) in dst.iter_mut().zip(text.encode_utf16().take(room)) {
             *d = c;
         }
     }
