@@ -31,6 +31,27 @@ pub fn computer_name() -> String {
 #[cfg(not(windows))]
 pub fn style_title_bar(_: &slint::Window, _: Color, _: Color, _: bool) {}
 
+#[cfg(not(windows))]
+pub fn open(target: &str) -> Result<(), String> {
+    std::process::Command::new("xdg-open").arg(target).spawn().map(drop).map_err(|e| e.to_string())
+}
+
+#[cfg(not(windows))]
+pub fn save_file_dialog(_: &slint::Window, default_name: &str) -> Option<std::path::PathBuf> {
+    Some(std::env::temp_dir().join(default_name))
+}
+
+/// Held for the life of the process; `None` when another Freshet runs.
+#[cfg(not(windows))]
+pub fn single_instance() -> Option<()> {
+    Some(())
+}
+
+#[cfg(not(windows))]
+pub fn alert(text: &str) {
+    eprintln!("{text}");
+}
+
 #[cfg(windows)]
 mod win {
     use super::*;
@@ -123,6 +144,87 @@ mod win {
         COLORREF(c.red() as u32 | (c.green() as u32) << 8 | (c.blue() as u32) << 16)
     }
 
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn hwnd(window: &slint::Window) -> Option<HWND> {
+        window.with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
+            RawWindowHandle::Win32(h) => Some(HWND(h.hwnd.get() as *mut _)),
+            _ => None,
+        })?
+    }
+
+    /// Opens a file, folder or URL with its default handler. Callers pass
+    /// only paths Freshet owns or fixed addresses, never text it has read.
+    pub fn open(target: &str) -> Result<(), String> {
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let target = wide(target);
+        let r = unsafe { ShellExecuteW(None, w!("open"), windows::core::PCWSTR(target.as_ptr()), None, None, SW_SHOWNORMAL) };
+        // ShellExecute reports success as a value above 32.
+        if r.0 as isize > 32 { Ok(()) } else { Err(format!("열지 못했습니다 (코드 {}).", r.0 as isize)) }
+    }
+
+    pub fn save_file_dialog(window: &slint::Window, default_name: &str) -> Option<std::path::PathBuf> {
+        use windows::Win32::UI::Controls::Dialogs::{GetSaveFileNameW, OFN_EXPLORER, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW};
+        let mut file = [0u16; 1024];
+        let name: Vec<u16> = default_name.encode_utf16().take(file.len() - 1).collect();
+        file[..name.len()].copy_from_slice(&name);
+        let filter = wide("CSV 파일 (*.csv)\0*.csv\0");
+        let ext = wide("csv");
+        let mut ofn = OPENFILENAMEW {
+            lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+            hwndOwner: hwnd(window).unwrap_or_default(),
+            lpstrFilter: windows::core::PCWSTR(filter.as_ptr()),
+            lpstrFile: PWSTR(file.as_mut_ptr()),
+            nMaxFile: file.len() as u32,
+            lpstrDefExt: windows::core::PCWSTR(ext.as_ptr()),
+            Flags: OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+            ..Default::default()
+        };
+        if !unsafe { GetSaveFileNameW(&mut ofn) }.as_bool() {
+            return None;
+        }
+        let len = file.iter().position(|&c| c == 0).unwrap_or(file.len());
+        Some(std::path::PathBuf::from(String::from_utf16_lossy(&file[..len])))
+    }
+
+    pub struct Instance(windows::Win32::Foundation::HANDLE);
+
+    impl Drop for Instance {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(self.0);
+            }
+        }
+    }
+
+    /// The same per-user mutex name as 1.x, so 1.x and 2.0 never run together.
+    pub fn single_instance() -> Option<Instance> {
+        use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+        use windows::Win32::System::Threading::CreateMutexW;
+        let user = std::env::var("USERNAME").unwrap_or_default();
+        let name = wide(&format!("Local\\Freshet-{user}"));
+        let handle = unsafe { CreateMutexW(None, true, windows::core::PCWSTR(name.as_ptr())) }.ok()?;
+        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(handle);
+            }
+            return None;
+        }
+        Some(Instance(handle))
+    }
+
+    /// A plain system message, for when the window itself cannot be shown.
+    pub fn alert(text: &str) {
+        use windows::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW};
+        let text = wide(text);
+        unsafe {
+            MessageBoxW(None, windows::core::PCWSTR(text.as_ptr()), w!("Freshet"), MB_OK | MB_ICONINFORMATION);
+        }
+    }
+
     // Keep the native frame (snap layouts, resize, accessibility) and only tint it.
     pub fn style_title_bar(window: &slint::Window, caption: Color, text: Color, dark: bool) {
         window.with_winit_window(|w| {
@@ -143,4 +245,4 @@ mod win {
 }
 
 #[cfg(windows)]
-pub use win::{computer_name, style_title_bar, system_look};
+pub use win::{alert, computer_name, open, save_file_dialog, single_instance, style_title_bar, system_look};

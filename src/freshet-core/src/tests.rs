@@ -573,6 +573,12 @@ mod list {
         assert!(sel(&list) == [false, false, false] && list.header("") == Some(false), "Header clears all visible eligible selections");
         assert_eq!(list.visible(""), [0, 2, 1], "Held rows sort after the others");
         assert_eq!(list.rows[1].status, "보류됨");
+        list.rows[0].size = SizeState::Known(2_000_000);
+        list.rows[2].size = SizeState::Unavailable;
+        list.select(0, true);
+        list.select(1, true);
+        assert_eq!(list.size_summary(), "예상 다운로드 약 2 MB", "The size line counts selected, non-held rows only");
+        list.select(0, false);
 
         list.hide(1, &mut prefs, &mut saving(&storage)).unwrap();
         assert_eq!(list.visible(""), [0, 2], "Hide removes an app from the update list and adds it to the manager");

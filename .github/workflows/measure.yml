@@ -63,13 +63,22 @@ jobs:
             Compress-Archive -Path "out/$v/Freshet.exe" -DestinationPath "out/freshet-$v.zip" -CompressionLevel Optimal
             ./scripts/measure.ps1 -Exe "out/$v/Freshet.exe" -Label "rust-slint-$v" -Package "out/freshet-$v.zip" -Output "rust-$v.json"
           }
-      - name: Screenshots
+      - name: Screenshots (preview data, winget is never run)
         shell: pwsh
         run: |
           New-Item -ItemType Directory shots -Force | Out-Null
-          foreach ($t in 'light', 'dark') {
-            $shot = Join-Path $PWD "shots/updates-$t.png"
-            Start-Process target/verify/release/Freshet.exe -ArgumentList '--theme', $t, '--snapshot', $shot -Wait
+          $shots = [ordered]@{
+            'light'   = @('--theme', 'light')
+            'dark'    = @('--theme', 'dark')
+            'review'  = @('--theme', 'light', '--drive', 'review')
+            'queue'   = @('--theme', 'light', '--drive', 'upgrade')
+            'history' = @('--theme', 'light', '--drive', 'detail')
+            'hidden'  = @('--theme', 'dark', '--page', '3')
+            'settings' = @('--theme', 'light', '--page', '2')
+          }
+          foreach ($t in $shots.Keys) {
+            $shot = Join-Path $PWD "shots/$t.png"
+            Start-Process target/verify/release/Freshet.exe -ArgumentList (@('--preview', '--snapshot', $shot) + $shots[$t]) -Wait
             Get-Item $shot
             # Artifacts are not always reachable for review, so the picture also goes to the log.
             Write-Output "---8<--- $t.png base64"
@@ -78,7 +87,7 @@ jobs:
           }
       - name: Accessibility tree
         shell: pwsh
-        run: ./scripts/uia-dump.ps1 -Exe out/software/Freshet.exe | Tee-Object uia-rust.txt
+        run: ./scripts/uia-dump.ps1 -Exe out/software/Freshet.exe -Arguments '--preview' | Tee-Object uia-rust.txt
       - uses: actions/upload-artifact@v4
         with:
           name: rust

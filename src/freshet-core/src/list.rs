@@ -156,8 +156,9 @@ impl UpdateList {
         self.rows.iter().filter(|r| !r.hidden).count()
     }
 
+    /// The footer line: estimated download for the selected rows.
     pub fn size_summary(&self) -> String {
-        sizes::summary(self.rows.iter().filter(|r| !r.hidden).map(|r| r.size))
+        sizes::summary(self.selected().into_iter().map(|i| self.rows[i].size))
     }
 
     pub fn toggle_hold(&mut self, i: usize, prefs: &mut Preferences, save: &mut dyn FnMut(&Preferences) -> io::Result<()>) -> io::Result<()> {

@@ -9,8 +9,6 @@ use slint::{Rgba8Pixel, SharedPixelBuffer};
 pub struct Icon {
     pub pixels: SharedPixelBuffer<Rgba8Pixel>,
     pub dark_tile: bool,
-    /// Where it came from, shown in the details.
-    pub origin: &'static str,
 }
 
 /// One icon per package, `None` where only the fallback fits.
@@ -26,7 +24,7 @@ pub fn load(packages: &[Package], cancelled: &dyn Fn() -> bool) -> Vec<Option<Ic
         if found.is_none() {
             missing.push(i);
         }
-        result.push(found.map(|bgra| icon(bgra, "로컬 설치 정보")));
+        result.push(found.map(icon));
     }
     if !missing.is_empty() {
         let shell = sys::read_shell_apps(cancelled);
@@ -34,20 +32,20 @@ pub fn load(packages: &[Package], cancelled: &dyn Fn() -> bool) -> Vec<Option<Ic
             if cancelled() {
                 break;
             }
-            result[i] = match_icon(&packages[i], &shell).and_then(|m| sys::load_shell_image(&m.reference)).map(|bgra| icon(bgra, "Windows 앱 목록"));
+            result[i] = match_icon(&packages[i], &shell).and_then(|m| sys::load_shell_image(&m.reference)).map(icon);
         }
     }
     result
 }
 
 /// 32x32 straight-alpha BGRA in, RGBA buffer out.
-fn icon(bgra: Vec<u8>, origin: &'static str) -> Icon {
+fn icon(bgra: Vec<u8>) -> Icon {
     let dark_tile = needs_dark_background(&bgra);
     let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(SIZE as u32, SIZE as u32);
     for (dst, src) in pixels.make_mut_slice().iter_mut().zip(bgra.chunks_exact(4)) {
         *dst = Rgba8Pixel { r: src[2], g: src[1], b: src[0], a: src[3] };
     }
-    Icon { pixels, dark_tile, origin }
+    Icon { pixels, dark_tile }
 }
 
 const SIZE: i32 = 32;

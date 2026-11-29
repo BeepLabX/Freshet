@@ -1280,10 +1280,13 @@ dependencies = [
 name = "freshet"
 version = "2.0.0-alpha.1"
 dependencies = [
+ "chrono",
  "freshet-core",
  "png",
  "slint",
  "slint-build",
+ "url",
+ "uuid",
  "windows",
 ]
 
