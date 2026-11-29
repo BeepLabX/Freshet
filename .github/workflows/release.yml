@@ -5,6 +5,12 @@ name: release
 on:
   push:
     branches: ['claude/**']
+    paths:
+      - '.github/workflows/release.yml'
+      - 'scripts/rust-notices.py'
+      - 'tools/feed-sign/**'
+      - 'release/**'
+      - 'Cargo.lock'
   workflow_dispatch:
     inputs:
       prerelease:
@@ -15,7 +21,17 @@ permissions:
   contents: write
 concurrency: release-${{ github.ref }}
 jobs:
+  # A published release must pass the full checks first.
+  selfupdate:
+    if: github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/selfupdate.yml
+    secrets: inherit
+  measure:
+    if: github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/measure.yml
   release:
+    needs: [selfupdate, measure]
+    if: ${{ !failure() && !cancelled() }}
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
