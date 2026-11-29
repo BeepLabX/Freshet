@@ -13,7 +13,7 @@ default = ["net"]
 net = ["dep:ureq"]
 
 [dependencies]
-regex = { version = "1.13", default-features = false, features = ["std", "unicode-perl", "unicode-case"] }
+regex = { version = "1.13", default-features = false, features = ["std", "unicode-perl", "unicode-case", "unicode-gencat"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
