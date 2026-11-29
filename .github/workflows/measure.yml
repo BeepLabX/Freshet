@@ -1,0 +1,25 @@
+name: measure
+on:
+  push:
+    branches: ['claude/**']
+permissions:
+  contents: read
+jobs:
+  csharp:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { global-json-file: global.json }
+      - name: Build 1.0.1
+        shell: pwsh
+        run: ./scripts/build.ps1
+      - name: Self-test (mock installs only)
+        shell: pwsh
+        run: ./scripts/verify.ps1 -UseBuildHost
+      - name: Package
+        shell: pwsh
+        run: ./scripts/package.ps1
+      - name: Measure
+        shell: pwsh
+        run: ./scripts/measure.ps1 -Exe artifacts/publish/win-x64/Freshet.exe -Label csharp-1.0.1 -Package (Get-ChildItem artifacts/releases/*/*.zip).FullName
