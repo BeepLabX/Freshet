@@ -94,12 +94,21 @@ try {
     $watch = [Diagnostics.Stopwatch]::StartNew()
     while ($p.MainWindowHandle -eq 0 -and $watch.ElapsedMilliseconds -lt 60000) { Start-Sleep -Milliseconds 100; $p.Refresh() }
     Start-Sleep -Seconds 3
-    $root = $A::FromHandle($p.MainWindowHandle)
     $tabs = @{}
     for ($try = 0; $try -lt 10 -and -not $tabs.Count; $try++) {
+        # MainWindowHandle can name a small helper window; take the process's big top-level one.
+        $walker = [Windows.Automation.TreeWalker]::ControlViewWalker
+        $root = $null
+        $w = $walker.GetFirstChild($A::RootElement)
+        while ($null -ne $w) {
+            if ($w.Current.ProcessId -eq $p.Id -and $w.Current.BoundingRectangle.Width -gt 300) { $root = $w; break }
+            $w = $walker.GetNextSibling($w)
+        }
+        if (-not $root) { Start-Sleep -Seconds 1; continue }
         foreach ($t in Find $root ([Windows.Automation.ControlType]::TabItem)) { $tabs[$t.Current.Name] = $t }
         if (-not $tabs.Count) { Start-Sleep -Seconds 1 }
     }
+    if (-not $root) { throw 'Freshet window not found.' }
     Write-Output ("tabs: " + (($tabs.Keys | Sort-Object) -join ', '))
     if (-not $tabs.Count) {
         $walker = [Windows.Automation.TreeWalker]::ControlViewWalker
