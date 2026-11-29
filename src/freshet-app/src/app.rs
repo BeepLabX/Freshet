@@ -89,6 +89,9 @@ pub struct App {
     stop: Arc<AtomicBool>,
     run: Option<Run>,
     finish: Option<Finish>,
+    /// Package IDs the last run in this window tried. Retry offers only its failures;
+    /// before any run, every failure the history shows.
+    last_run: Option<Vec<String>>,
     rows: Rc<VecModel<UpdateRow>>,
     visible: Vec<usize>,
     log: String,
@@ -105,6 +108,7 @@ pub struct App {
     offer: Option<Arc<Info>>,
     self_updating: bool,
     _update_timer: slint::Timer,
+    notify_timer: slint::Timer,
     _log_timer: slint::Timer,
 }
 
@@ -156,6 +160,7 @@ impl App {
             stop: Arc::new(AtomicBool::new(false)),
             run: None,
             finish: None,
+            last_run: None,
             rows,
             visible: Vec::new(),
             log: String::new(),
@@ -169,6 +174,7 @@ impl App {
             offer: None,
             self_updating: false,
             _update_timer: slint::Timer::default(),
+            notify_timer: slint::Timer::default(),
             _log_timer: log_timer,
         };
         APP.with(|cell| *cell.borrow_mut() = Some(app));
@@ -176,7 +182,6 @@ impl App {
         with_app(|a| {
             let u = a.ui.global::<Updates>();
             u.set_last_scan(s(&a.prefs.last_scan));
-            a.ui.set_computer_name(s(platform::computer_name()));
             a.ui.global::<Settings>().set_storage_path(s(a.storage.root().display().to_string()));
             a.ui.set_status_text(s(if a.options.preview { "미리보기 모드 · 실제 업데이트는 실행되지 않습니다" } else { "준비되었습니다" }));
             a.apply_motion();
@@ -421,7 +426,9 @@ impl App {
         let selected = self.list.selected().len();
         u.set_available_count(s(if !self.scanned || self.scan_failed { "—".to_string() } else { self.list.available_count().to_string() }));
         u.set_completed_count(self.history.iter().filter(|h| h.outcome == "success").count() as i32);
-        u.set_selected_label(s(format!("{selected}개 선택됨")));
+        // Rows the search hides stay selected; say so, or the count looks wrong.
+        let outside = if query.is_empty() { 0 } else { self.list.selected().iter().filter(|i| !self.visible.contains(i)).count() };
+        u.set_selected_label(s(if outside > 0 { format!("{selected}개 선택됨 · 검색 밖 {outside}개 포함") } else { format!("{selected}개 선택됨") }));
         u.set_size_summary(s(self.list.size_summary()));
         u.set_can_upgrade(!self.busy && !self.scan_failed && selected > 0);
         let selectable = self.visible.iter().any(|&i| self.list.rows[i].can_select());
@@ -431,7 +438,7 @@ impl App {
             Some(true) => 1,
             None => 2,
         });
-        u.set_failed_count(if self.busy { 0 } else { self.list.failed_count(&query) as i32 });
+        u.set_failed_count(if self.busy { 0 } else { self.list.failed_count(&query, self.last_run.as_deref()) as i32 });
         u.set_can_stop(self.upgrading && !self.stop.load(Ordering::Relaxed) && self.run.is_some());
         if self.visible.is_empty() && !self.busy && !self.scan_failed && self.scanned {
             let searching = !query.is_empty();
@@ -447,14 +454,14 @@ impl App {
         self.history_shown = (0..self.history.len())
             .filter(|&i| {
                 let h = &self.history[i];
-                query.is_empty() || [h.name.as_str(), h.id.as_str(), h.outcome_text(), &h.version_change(), &h.when()].iter().any(|f| f.to_lowercase().contains(&query))
+                query.is_empty() || [h.name.as_str(), h.id.as_str(), &h.outcome_line(), &h.version_change(), &h.when()].iter().any(|f| f.to_lowercase().contains(&query))
             })
             .collect();
         let rows: Vec<HistoryRow> = self
             .history_shown
             .iter()
             .map(|&i| &self.history[i])
-            .map(|h| HistoryRow { when: s(h.when()), name: s(&h.name), change: s(h.version_change()), outcome: s(h.outcome_text()), kind: tone_kind(h.tone()), computer: s(&h.computer) })
+            .map(|h| HistoryRow { when: s(h.when()), name: s(&h.name), change: s(h.version_change()), outcome: s(h.outcome_line()), kind: tone_kind(h.tone()), computer: s(&h.computer) })
             .collect();
         self.ui.global::<History>().set_rows(ModelRc::new(VecModel::from(rows)));
         self.refresh_counters();
@@ -753,7 +760,7 @@ impl App {
         if self.busy {
             return;
         }
-        let n = self.list.select_failed(&self.query());
+        let n = self.list.select_failed(&self.query(), self.last_run.as_deref());
         self.ui.set_status_text(s(format!("실패한 앱 {n}개를 다시 선택했습니다.")));
         self.render_list();
     }
@@ -933,6 +940,9 @@ impl App {
             with_app(|a| a.render_progress());
         });
         let packages: Vec<_> = queue.iter().map(|&i| self.list.rows[i].package.clone()).collect();
+        self.last_run = Some(packages.iter().map(|p| p.id.clone()).collect());
+        platform::clear_notification(self.ui.window());
+        platform::taskbar_progress(self.ui.window(), Some((0, packages.len() as u64)));
         self.run = Some(Run { queue, progress: progress.clone(), started: Instant::now(), done: 0, _timer: timer });
         self.render_list();
 
@@ -1025,6 +1035,7 @@ impl App {
             run.done += 1;
             let p = run.done as f32 / run.queue.len() as f32;
             self.ui.global::<Updates>().set_run_progress(p);
+            platform::taskbar_progress(self.ui.window(), Some((run.done as u64, run.queue.len() as u64)));
         }
         self.render_row(i);
         self.refresh_counters();
@@ -1063,6 +1074,14 @@ impl App {
                 }
         });
         u.set_run_detail(s(detail));
+        platform::taskbar_progress(self.ui.window(), None);
+        platform::attention(self.ui.window());
+        // Only while another window is in front; the notification-area icon it needs goes after a minute.
+        if platform::notify(self.ui.window(), "Freshet 업데이트가 끝났습니다", f.error.as_deref().unwrap_or(&f.summary)) {
+            self.notify_timer.start(slint::TimerMode::SingleShot, Duration::from_secs(60), || {
+                with_app(|a| platform::clear_notification(a.ui.window()));
+            });
+        }
         if !self.scan_failed {
             self.ui.set_status_text(s(f.error.unwrap_or_else(|| format!("최신 목록을 반영했습니다 · 남은 업데이트 {}개", self.list.available_count()))));
         }
@@ -1111,8 +1130,12 @@ impl App {
         let Some(h) = usize::try_from(index).ok().and_then(|i| self.history_shown.get(i)).and_then(|&i| self.history.get(i)).cloned() else { return };
         let local = |t: chrono::DateTime<chrono::FixedOffset>| t.with_timezone(&Local).format("%Y-%m-%d %H:%M:%S").to_string();
         let code = h.exit_code.map_or("없음".to_string(), |c| format!("0x{:08X}", c as u32));
+        let lead = h.failure().map_or(String::new(), |r| {
+            let why = if r.short.is_empty() { "확인되지 않음".to_string() } else { r.short.to_string() };
+            format!("실패 이유: {why}\n다음 할 일: {}\n\n", r.next)
+        });
         let body = format!(
-            "{}\n{}  ·  {}\n\n시작: {}\n종료: {}\n이전: {}\n목표: {}\n확인: {}\n결과: {}\n종료 코드: {code}\n\n{}",
+            "{lead}{}\n{}  ·  {}\n\n시작: {}\n종료: {}\n이전: {}\n목표: {}\n확인: {}\n결과: {}\n종료 코드: {code}\n\n{}",
             h.name,
             h.id,
             h.source,
@@ -1158,6 +1181,7 @@ impl App {
         }
         self.lifetime.store(true, Ordering::Relaxed);
         self.cancel_metadata(false);
+        platform::clear_notification(self.ui.window());
         slint::CloseRequestResponse::HideWindow
     }
 }

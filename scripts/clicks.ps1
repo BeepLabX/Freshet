@@ -1,6 +1,8 @@
 ﻿# Times what a mouse user sees: a real left click, sent through the Windows input queue, on
 # each sidebar tab and on a row checkbox, until the pixels under the page title (or the box)
 # change. A click that changes nothing within -TimeoutMs counts as missed.
+# Then checks the shortcuts (Ctrl+F, Ctrl+A, F5) the same way, and runs the preview queue with
+# another window in front, to picture the taskbar progress and the finish notification.
 # Runs the app with --preview (sample data, fake winget), so nothing is installed. CI only.
 param(
     [Parameter(Mandatory)][string]$Exe,
@@ -13,7 +15,7 @@ $ErrorActionPreference = 'Stop'
 trap { Write-Host $_.ScriptStackTrace; break }
 if ($env:CI -ne 'true') { throw 'clicks.ps1 runs only on CI machines (CI=true). It moves the mouse.' }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
-Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
+Add-Type -ReferencedAssemblies System.Drawing, System.Windows.Forms -TypeDefinition @'
 using System;
 using System.Diagnostics;
 using System.Drawing;
@@ -24,6 +26,7 @@ public static class Clicker {
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr hwnd, int x, int y, int w, int h, bool repaint);
     static byte[] Snap(Rectangle r) {
         using (var bmp = new Bitmap(r.Width, r.Height, PixelFormat.Format32bppRgb)) {
             using (var g = Graphics.FromImage(bmp)) { g.CopyFromScreen(r.Location, Point.Empty, r.Size); }
@@ -47,6 +50,18 @@ public static class Clicker {
         var sw = Stopwatch.StartNew();
         mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
         mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+        while (sw.ElapsedMilliseconds < timeoutMs) {
+            if (!Same(Snap(watch), before)) return sw.ElapsedMilliseconds;
+            Thread.Sleep(2);
+        }
+        return -1;
+    }
+    // The same for keys sent to the window in front (SendKeys syntax: ^f is Ctrl+F).
+    public static long Keys(string keys, Rectangle watch, int timeoutMs) {
+        Thread.Sleep(300);
+        var before = Snap(watch);
+        var sw = Stopwatch.StartNew();
+        System.Windows.Forms.SendKeys.SendWait(keys);
         while (sw.ElapsedMilliseconds < timeoutMs) {
             if (!Same(Snap(watch), before)) return sw.ElapsedMilliseconds;
             Thread.Sleep(2);
@@ -161,11 +176,80 @@ try {
             Start-Sleep -Milliseconds 400
         }
     } else { Write-Output 'No row checkbox found.' }
+
+    # Shortcuts. A missing control (an older build) is reported, not thrown.
+    $keySamples = @()
+    function Rect($el) { $r = $el.Current.BoundingRectangle; New-Object System.Drawing.Rectangle([int]$r.X, [int]$r.Y, [int]$r.Width, [int]$r.Height) }
+    function Named($type, $name) { Find $root $type | Where-Object { $_.Current.Name -eq $name } | Select-Object -First 1 }
+    $search = Find $root ([Windows.Automation.ControlType]::Edit) | Where-Object { $_.Current.Name -eq '업데이트 검색' } | Select-Object -First 1
+    if ($search) {
+        $ms = [Clicker]::Keys('^f', (Rect $search), $TimeoutMs)
+        $focused = [Windows.Automation.AutomationElement]::FocusedElement.Current.Name
+        $keySamples += [pscustomobject]@{ target = 'Ctrl+F'; ms = $(if ($focused -eq '업데이트 검색') { $ms } else { -1 }) }
+        Write-Output "Ctrl+F: $ms ms, focus on '$focused'"
+    }
+    # Leave the search box (a page change hands the keys back to the window), then Ctrl+A.
+    $xy = Center $tabs['설정']; $null = [Clicker]::Click($xy[0], $xy[1], $title, $TimeoutMs)
+    $xy = Center $tabs['앱 업데이트']; $null = [Clicker]::Click($xy[0], $xy[1], $title, $TimeoutMs)
+    $all = Named ([Windows.Automation.ControlType]::CheckBox) '표시된 앱 전체 선택'
+    if ($all) {
+        $ms = [Clicker]::Keys('^a', (Rect $all), $TimeoutMs)
+        $keySamples += [pscustomobject]@{ target = 'Ctrl+A'; ms = $ms }
+        Write-Output "Ctrl+A: $ms ms"
+    }
+    # F5 rescans: the list and the status line change somewhere in the window.
+    $ms = [Clicker]::Keys('{F5}', (Rect $root), $TimeoutMs)
+    $keySamples += [pscustomobject]@{ target = 'F5'; ms = $ms }
+    Write-Output "F5: $ms ms"
+
+    # The queue on preview data with Notepad in front: taskbar progress, then the notification.
+    function Shot($name, $r) {
+        $bmp = New-Object System.Drawing.Bitmap($r.Width, $r.Height)
+        $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($r.Location, [System.Drawing.Point]::Empty, $r.Size); $g.Dispose()
+        $ms = New-Object IO.MemoryStream; $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+        Write-Output "---8<--- $name base64"; [Convert]::ToBase64String($ms.ToArray(), 'InsertLineBreaks'); Write-Output '--->8---'
+    }
+    $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    # The window is taller than the VM's screen, which puts the footer buttons under the taskbar.
+    $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $null = [Clicker]::MoveWindow([IntPtr]$root.Current.NativeWindowHandle, $wa.X, $wa.Y, $wa.Width, $wa.Height, $true)
+    Start-Sleep -Seconds 1
+    # The button ignores clicks while the rescan runs, so click until the review opens.
+    $go = Named ([Windows.Automation.ControlType]::Button) '선택한 앱 업데이트'
+    $start = $null
+    $wait = [Diagnostics.Stopwatch]::StartNew()
+    while ($go -and -not $start -and $wait.Elapsed.TotalSeconds -lt 40) {
+        Start-Sleep -Milliseconds 1500
+        $xy = Center $go; $null = [Clicker]::Click($xy[0], $xy[1], $title, 1000)
+        Start-Sleep -Milliseconds 800
+        $start = Named ([Windows.Automation.ControlType]::Button) '업데이트 시작'
+    }
+    if ($go) {
+        if (-not $start) {
+            $names = (Find $root ([Windows.Automation.ControlType]::Button) | ForEach-Object { $_.Current.Name }) -join ' | '
+            Write-Output "Buttons seen: $names"
+            Shot 'review-missing.png' $screen
+        }
+        $agree = Named ([Windows.Automation.ControlType]::CheckBox) '선택한 패키지와 winget 원본의 사용 조건에 동의합니다.'
+        if ($agree) { $xy = Center $agree; $null = [Clicker]::Click($xy[0], $xy[1], $title, 1000) }
+        if ($start) {
+            $xy = Center $start; $null = [Clicker]::Click($xy[0], $xy[1], $title, 1000)
+            $note = Start-Process notepad -PassThru
+            Start-Sleep -Seconds 2
+            Shot 'taskbar-running.png' (New-Object System.Drawing.Rectangle(0, ($screen.Bottom - 80), $screen.Width, 80))
+            $wait = [Diagnostics.Stopwatch]::StartNew()
+            while ((Named ([Windows.Automation.ControlType]::Button) '현재 앱 완료 후 중지') -and $wait.Elapsed.TotalSeconds -lt 180) { Start-Sleep -Milliseconds 500 }
+            Write-Output ("queue finished after {0:n0} s" -f $wait.Elapsed.TotalSeconds)
+            Start-Sleep -Seconds 3
+            Shot 'notify.png' $screen
+            Stop-Process -Id $note.Id -Force -ErrorAction SilentlyContinue
+        } else { Write-Output 'Review dialog not found.' }
+    } else { Write-Output 'Nothing selected to run.' }
 } finally {
     Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
 }
-$result = [pscustomobject][ordered]@{ label = $Label; timeout_ms = $TimeoutMs; tab = Summary $tabSamples; checkbox = Summary $checkSamples }
+$result = [pscustomobject][ordered]@{ label = $Label; timeout_ms = $TimeoutMs; tab = Summary $tabSamples; checkbox = Summary $checkSamples; keys = $keySamples }
 $json = $result | ConvertTo-Json -Depth 4 -Compress
 Set-Content -LiteralPath $Output -Value $json -Encoding utf8
-$short = $result | Select-Object label, @{ n = 'tab'; e = { $_.tab | Select-Object clicks, missed, median_ms, max_ms } }, @{ n = 'checkbox'; e = { $_.checkbox | Select-Object clicks, missed, median_ms, max_ms } }
+$short = $result | Select-Object label, @{ n = 'tab'; e = { $_.tab | Select-Object clicks, missed, median_ms, max_ms } }, @{ n = 'checkbox'; e = { $_.checkbox | Select-Object clicks, missed, median_ms, max_ms } }, keys
 Write-Output ("::notice title=clicks {0}::{1}" -f $Label, ($short | ConvertTo-Json -Compress))

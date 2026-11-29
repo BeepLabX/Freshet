@@ -172,6 +172,25 @@ impl HistoryEntry {
         }
     }
 
+    /// For a failed update: why, in plain words, and what to do next.
+    pub fn failure(&self) -> Option<crate::explain::Reason> {
+        if self.outcome != "failed" {
+            return None;
+        }
+        Some(self.exit_code.and_then(crate::explain::exit_code).unwrap_or(crate::explain::Reason {
+            short: "",
+            next: "원본 로그에서 자세한 내용을 확인한 뒤 다시 시도하세요.",
+        }))
+    }
+
+    /// The result column: the outcome, with the reason when one is known.
+    pub fn outcome_line(&self) -> String {
+        match self.failure() {
+            Some(r) if !r.short.is_empty() => format!("{} · {}", self.outcome_text(), r.short),
+            _ => self.outcome_text().into(),
+        }
+    }
+
     pub fn tone(&self) -> Tone {
         match self.outcome.as_str() {
             "success" => Tone::Success,

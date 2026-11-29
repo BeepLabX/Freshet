@@ -212,17 +212,29 @@ impl UpdateList {
         Ok(())
     }
 
-    /// Selects the visible rows whose last attempt failed, so they can be tried again.
-    pub fn select_failed(&mut self, query: &str) -> usize {
-        let failed: Vec<usize> = self.visible(query).into_iter().filter(|&i| self.rows[i].tone == Tone::Danger && self.rows[i].can_select()).collect();
+    /// The visible rows whose last attempt failed and can be selected again.
+    /// `only` limits them to these package IDs, such as the ones the last run tried.
+    fn failed(&self, query: &str, only: Option<&[String]>) -> Vec<usize> {
+        self.visible(query)
+            .into_iter()
+            .filter(|&i| {
+                let r = &self.rows[i];
+                r.tone == Tone::Danger && r.can_select() && only.is_none_or(|ids| ids.iter().any(|id| same_name(id, &r.package.id)))
+            })
+            .collect()
+    }
+
+    /// Selects the failed rows, so they can be tried again.
+    pub fn select_failed(&mut self, query: &str, only: Option<&[String]>) -> usize {
+        let failed = self.failed(query, only);
         for &i in &failed {
             self.rows[i].selected = true;
         }
         failed.len()
     }
 
-    pub fn failed_count(&self, query: &str) -> usize {
-        self.visible(query).into_iter().filter(|&i| self.rows[i].tone == Tone::Danger && self.rows[i].can_select()).count()
+    pub fn failed_count(&self, query: &str, only: Option<&[String]>) -> usize {
+        self.failed(query, only).len()
     }
 
     /// Saves a per-app installer choice: `None` follows the global setting.

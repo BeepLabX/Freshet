@@ -123,9 +123,9 @@ component PackageRow inherits Rectangle {
                 MenuItem { text: "숨김"; clicked => { menu.close(); root.action(1); } }
                 Rectangle { height: 1px; background: Theme.border; }
                 HorizontalLayout { padding-left: 12px; height: 26px; Text { text: "설치 창"; font-size: 11px; color: Theme.muted; vertical-alignment: center; } }
-                MenuItem { text: (pkg.install-mode == 0 ? "✓  " : "     ") + "설정 따름"; clicked => { menu.close(); root.action(4); } }
-                MenuItem { text: (pkg.install-mode == 1 ? "✓  " : "     ") + "이 앱은 숨김"; clicked => { menu.close(); root.action(5); } }
-                MenuItem { text: (pkg.install-mode == 2 ? "✓  " : "     ") + "이 앱은 표시"; clicked => { menu.close(); root.action(6); } }
+                MenuItem { text: (pkg.install-mode == 0 ? "● " : "○ ") + "설정 따름"; clicked => { menu.close(); root.action(4); } }
+                MenuItem { text: (pkg.install-mode == 1 ? "● " : "○ ") + "이 앱은 숨김"; clicked => { menu.close(); root.action(5); } }
+                MenuItem { text: (pkg.install-mode == 2 ? "● " : "○ ") + "이 앱은 표시"; clicked => { menu.close(); root.action(6); } }
             }
         }
     }
@@ -148,14 +148,21 @@ component PackageRow inherits Rectangle {
         Text { width: 104px; text: pkg.available; color: Theme.text; font-size: 12px; font-weight: 600; vertical-alignment: center; overflow: elide; opacity: pkg.aside ? 0.42 : 1; }
         Text { width: 104px; text: pkg.size-text; color: Theme.accent-text; font-size: 12px; vertical-alignment: center; opacity: pkg.aside ? 0.42 : 1; accessible-description: pkg.size-note; }
         VerticalLayout {
-            width: 112px; alignment: center; spacing: 2px; opacity: pkg.aside ? 0.42 : 1;
-            Text { text: pkg.status; font-size: 11px; overflow: elide; color: Status.color(pkg.status-kind); }
-            Text { text: pkg.source; font-size: 10px; color: Theme.muted; overflow: elide; }
+            width: 124px; alignment: center; spacing: 2px; opacity: pkg.aside ? 0.42 : 1;
+            HorizontalLayout {
+                spacing: 6px; alignment: start;
+                Rectangle { width: 7px; height: 7px; y: (parent.height - self.height) / 2; border-radius: 4px; background: Status.color(pkg.status-kind); }
+                Text { text: pkg.status; font-size: 12px; overflow: elide; color: Status.color(pkg.status-kind); }
+            }
+            if pkg.source != "winget": Text { text: pkg.source; font-size: 10px; color: Theme.muted; overflow: elide; }
         }
-        Rectangle { width: 84px;
-            Button {
-                small: true; text: pkg.held ? "보류됨 ▾" : pkg.skipped ? "건너뜀 ▾" : "관리 ▾"; enabled: !locked;
-                clicked => { menu.show(); }
+        Rectangle { width: 44px;
+            more := Rectangle {
+                width: 32px; height: 30px; border-radius: 8px;
+                background: more-touch.has-hover ? Theme.surface-alt : transparent;
+                accessible-role: button; accessible-label: pkg.name + " 관리"; accessible-action-default => { menu.show(); }
+                Glyph { text: "\u{E712}"; font-size: 14px; color: Theme.muted; }
+                more-touch := TouchArea { enabled: !root.locked; mouse-cursor: pointer; clicked => { menu.show(); } }
             }
         }
     }
@@ -203,6 +210,8 @@ export global Updates {
     in property <int> failed-count;
 
     in-out property <string> query;
+    // Ctrl+F: the page focuses its search box and clears this.
+    in-out property <bool> focus-search;
 
     callback toggle(int);
     // Row menu: 0 hold, 1 hide, 2 skip version, 3 change notes, 4-6 installer window.
@@ -222,28 +231,15 @@ component UpdatesPage inherits VerticalLayout {
     in property <bool> busy;
     in property <bool> upgrading;
     property <bool> log-open;
+    property <bool> want-search: Updates.focus-search;
+    changed want-search => { if self.want-search { Updates.focus-search = false; search.focus(); } }
+    init => { if Updates.focus-search { Updates.focus-search = false; search.focus(); } }
     spacing: 0;
 
-    Rectangle {
-        height: 76px; border-radius: 20px;
-        background: @linear-gradient(90deg, Theme.hero1 0%, Theme.hero2 100%);
-        HorizontalLayout {
-            padding-left: 22px; padding-right: 28px; spacing: 10px;
-            VerticalLayout {
-                alignment: center; spacing: 2px; horizontal-stretch: 1;
-                HorizontalLayout {
-                    spacing: 10px; alignment: start;
-                    Text { text: Updates.available-count; font-size: 32px; font-weight: 700; color: Theme.accent; }
-                    Text { text: "개 업데이트"; font-size: 15px; font-weight: 600; color: Theme.text; vertical-alignment: bottom; }
-                }
-                Text { text: Updates.last-scan; font-size: 11px; color: Theme.muted; }
-            }
-            HorizontalLayout {
-                alignment: end; spacing: 8px;
-                Text { text: Updates.completed-count; font-size: 22px; font-weight: 700; color: Theme.text; vertical-alignment: center; }
-                Text { text: "개 완료 기록"; color: Theme.muted; font-size: 13px; vertical-alignment: center; }
-            }
-        }
+    HorizontalLayout {
+        spacing: 6px; alignment: start; padding-bottom: 2px;
+        Text { text: Updates.available-count + "개 업데이트"; font-size: 14px; font-weight: 700; color: Theme.accent-text; }
+        Text { text: "·  " + Updates.last-scan + "  ·  완료 기록 " + Updates.completed-count + "개"; font-size: 13px; color: Theme.muted; }
     }
 
     if Updates.winget-missing: VerticalLayout {
@@ -293,9 +289,9 @@ component UpdatesPage inherits VerticalLayout {
 
     HorizontalLayout {
         spacing: 12px;
-        SearchBox {
+        search := SearchBox {
             horizontal-stretch: 1;
-            placeholder: "프로그램 이름 또는 패키지 ID 검색";
+            placeholder: "프로그램 이름 또는 패키지 ID 검색 (Ctrl+F)";
             label: "업데이트 검색";
             enabled: !root.busy;
             text <=> Updates.query;
@@ -303,7 +299,6 @@ component UpdatesPage inherits VerticalLayout {
         }
         Button { text: "↻  새로고침"; enabled: !root.busy; clicked => { Updates.refresh(); } }
     }
-    Text { text: Updates.metadata-label; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
     Rectangle { height: 12px; }
 
     Card {
@@ -322,8 +317,8 @@ component UpdatesPage inherits VerticalLayout {
                     ColumnHeader { text: "현재 버전"; width: 104px; }
                     ColumnHeader { text: "새 버전"; width: 104px; }
                     ColumnHeader { text: "예상 다운로드"; width: 104px; }
-                    ColumnHeader { text: "상태 / 원본"; width: 112px; }
-                    ColumnHeader { width: 84px; }
+                    ColumnHeader { text: "상태"; width: 124px; }
+                    ColumnHeader { width: 44px; }
                 }
             }
             Rectangle {
@@ -348,7 +343,7 @@ component UpdatesPage inherits VerticalLayout {
             alignment: center; spacing: 5px; horizontal-stretch: 1;
             Text { text: Updates.selected-label; font-weight: 600; color: Theme.text; }
             Text { text: Updates.size-summary; font-size: 13px; color: Theme.accent-text; wrap: word-wrap; }
-            Text { text: Updates.queue-label; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
+            Text { text: Updates.queue-label + "  " + Updates.metadata-label; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
         }
         if !root.busy && Updates.failed-count > 0: Button { text: "실패한 앱 " + Updates.failed-count + "개 다시 선택"; clicked => { Updates.select-failed(); } }
         if root.upgrading: Button { text: "현재 앱 완료 후 중지"; enabled: Updates.can-stop; clicked => { Updates.stop(); } }
@@ -359,7 +354,7 @@ component UpdatesPage inherits VerticalLayout {
         spacing: 6px; padding-bottom: 4px;
         HorizontalLayout {
             alignment: start;
-            Button { small: true; text: (root.log-open ? "▾" : "▸") + "  실행 로그"; clicked => { root.log-open = !root.log-open; } }
+            Button { small: true; text: "실행 로그 " + (root.log-open ? "닫기" : "보기"); clicked => { root.log-open = !root.log-open; } }
         }
         if root.log-open: TextEdit {
             height: 130px; read-only: true; text: Updates.log-text; font-size: 11px;
@@ -371,19 +366,23 @@ component UpdatesPage inherits VerticalLayout {
 export global History {
     in property <[HistoryRow]> rows;
     in-out property <string> query;
+    in-out property <bool> focus-search;
     callback export-csv();
     callback open(int);
     callback search(string);
 }
 
 component HistoryPage inherits VerticalLayout {
+    property <bool> want-search: History.focus-search;
+    changed want-search => { if self.want-search { History.focus-search = false; search.focus(); } }
+    init => { if History.focus-search { History.focus-search = false; search.focus(); } }
     spacing: 0;
     HorizontalLayout {
         padding-bottom: 18px;
         spacing: 12px;
-        SearchBox {
+        search := SearchBox {
             horizontal-stretch: 1;
-            placeholder: "프로그램, 패키지 ID, 결과 검색";
+            placeholder: "프로그램, 패키지 ID, 결과 검색 (Ctrl+F)";
             label: "이력 검색";
             text <=> History.query;
             edited(t) => { History.search(t); }
@@ -526,6 +525,7 @@ component SettingsPage inherits ScrollView {
             Text { text: "일부 설치 프로그램은 창을 표시하거나 실행 중인 앱의 종료를 요청할 수 있습니다. 자동 재부팅 옵션은 사용하지 않습니다."; color: Theme.muted; wrap: word-wrap; }
             HorizontalLayout { alignment: start; Button { text: "원본 약관 동의 후 다시 조회"; enabled: !root.busy; clicked => { Settings.source-agreement(); } } }
             Text { text: "원본 약관과 오류는 실행 로그에서 확인할 수 있습니다."; color: Theme.muted; wrap: word-wrap; }
+            Text { text: "단축키: F5 새로고침 · Ctrl+F 검색 · Ctrl+A 표시된 앱 전체 선택"; color: Theme.muted; wrap: word-wrap; }
         }
         SettingsCard {
             title: "이력과 로그";
@@ -642,7 +642,6 @@ export component AppWindow inherits Window {
     default-font-size: 13px;
 
     in property <string> version: "Freshet 2.0.0";
-    in property <string> computer-name;
     in property <bool> busy;
     in property <bool> upgrading;
     in property <string> status-text: "준비되었습니다";
@@ -654,9 +653,39 @@ export component AppWindow inherits Window {
 
     in property <bool> dark: Theme.dark;
     changed dark => { Palette.color-scheme = self.dark ? ColorScheme.dark : ColorScheme.light; }
-    init => { Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light; }
+    init => {
+        Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light;
+        keys.focus();
+    }
+
+    // Keys nothing else handled. Focus comes back here when a dialog closes or the page changes,
+    // since the control that had it may be gone.
+    property <bool> modal: Review.open || Dialog.open;
+    changed modal => { if !self.modal { keys.focus(); } }
+    changed page => { keys.focus(); }
+
+    keys := FocusScope {
+    width: 100%; height: 100%;
+    focus-on-click: false;
+    key-pressed(e) => {
+        if root.modal { return reject; }
+        if e.text == Key.F5 {
+            if !root.busy { root.page = 0; Updates.refresh(); }
+            return accept;
+        }
+        if e.modifiers.control && (e.text == "f" || e.text == "F") {
+            if root.page == 1 { History.focus-search = true; } else { root.page = 0; Updates.focus-search = true; }
+            return accept;
+        }
+        if e.modifiers.control && (e.text == "a" || e.text == "A") && root.page == 0 {
+            if !root.busy && Updates.select-all-enabled && Updates.select-all-state != 1 { Updates.select-all(); }
+            return accept;
+        }
+        reject
+    }
 
     HorizontalLayout {
+        width: 100%; height: 100%;
         Rectangle {
             width: 208px; background: Theme.surface;
             Rectangle { x: parent.width - 1px; width: 1px; background: Theme.border; }
@@ -690,20 +719,6 @@ export component AppWindow inherits Window {
                     }
                 }
                 Rectangle { height: 10px; }
-                Rectangle {
-                    border-radius: 10px; background: Theme.surface-alt;
-                    VerticalLayout {
-                        padding: 14px; spacing: 5px;
-                        HorizontalLayout {
-                            spacing: 8px; alignment: start;
-                            Glyph { text: "\u{E770}"; font-size: 14px; color: Theme.accent; vertical-alignment: center; }
-                            Text { text: "이 PC"; color: Theme.accent; font-weight: 600; }
-                        }
-                        Text { text: root.computer-name; color: Theme.muted; overflow: elide; }
-                        Text { text: "로컬 이력 저장"; color: Theme.muted; font-size: 11px; }
-                    }
-                }
-                Rectangle { height: 10px; }
                 HorizontalLayout { padding-left: 8px; Text { text: root.version; color: Theme.muted; font-size: 11px; } }
             }
         }
@@ -726,6 +741,7 @@ export component AppWindow inherits Window {
                 Rectangle { height: 3px; if root.busy: BusyBar { width: parent.width; } }
             }
         }
+    }
     }
 
     if Review.open: Scrim { width: 100%; height: 100%; }
