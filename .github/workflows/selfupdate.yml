@@ -1,0 +1,40 @@
+name: selfupdate
+on:
+  push:
+    branches: ['claude/**']
+permissions:
+  contents: read
+jobs:
+  e2e:
+    # Disposable VM: the test installs and updates Freshet for the runner's user.
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: '8.0.x' }
+      - name: Tools
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal; rustup default stable
+          dotnet tool install -g vpk --version 1.2.161
+      - name: Throwaway keys (never the release key)
+        shell: pwsh
+        run: |
+          foreach ($name in 'TEST', 'OTHER') {
+            $lines = cargo run -q --release -p feed-sign -- keygen
+            $public = ($lines | Where-Object { $_ -like 'public *' }).Split(' ')[1]
+            $secret = ($lines | Where-Object { $_ -like 'secret *' }).Split(' ')[1]
+            Write-Output "::add-mask::$secret"
+            "${name}_PUBLIC=$public" >> $env:GITHUB_ENV
+            "${name}_SECRET=$secret" >> $env:GITHUB_ENV
+          }
+      - name: Build with the test key
+        shell: pwsh
+        run: |
+          $env:FRESHET_UPDATE_PUBKEY = $env:TEST_PUBLIC
+          cargo build --release -p freshet --features verify --target-dir target/e2e
+      - name: Install, refuse bad feeds, update
+        shell: pwsh
+        run: |
+          $env:FRESHET_UPDATE_PUBKEY = $env:TEST_PUBLIC
+          ./scripts/selfupdate-e2e.ps1 -Exe target/e2e/release/Freshet.exe -Secret $env:TEST_SECRET -OtherSecret $env:OTHER_SECRET
