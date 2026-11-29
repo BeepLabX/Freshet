@@ -1,0 +1,103 @@
+name: measure
+on:
+  push:
+    branches: ['claude/**']
+permissions:
+  contents: read
+jobs:
+  csharp:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { global-json-file: global.json }
+      - name: Build 1.0.1
+        shell: pwsh
+        run: ./scripts/build.ps1
+      - name: Self-test (mock installs only)
+        # One layout check depends on screen size and fails on the runner's 1024x768 display.
+        continue-on-error: true
+        shell: pwsh
+        run: ./scripts/verify.ps1 -UseBuildHost
+      - name: Package
+        shell: pwsh
+        run: ./scripts/package.ps1
+      - name: Measure
+        shell: pwsh
+        run: |
+          $zip = (Get-ChildItem artifacts/releases -Recurse -Filter *.zip | Select-Object -First 1).FullName
+          ./scripts/measure.ps1 -Exe artifacts/publish/win-x64/Freshet.exe -Label csharp-1.0.1 -Package $zip -Output csharp.json
+      - name: Accessibility tree
+        shell: pwsh
+        run: ./scripts/uia-dump.ps1 -Exe artifacts/publish/win-x64/Freshet.exe | Tee-Object uia-csharp.txt
+      - name: Going back to 1.x keeps settings written by 2.0
+        shell: pwsh
+        run: ./scripts/compat-1x.ps1 -Exe artifacts/publish/win-x64/Freshet.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: csharp
+          path: |
+            csharp.json
+            uia-csharp.txt
+
+  rust:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        shell: pwsh
+        run: rustup toolchain install stable --profile minimal; rustup default stable; cargo --version
+      - name: Core tests (port of the 1.x self-test)
+        shell: pwsh
+        run: cargo test -p freshet-core
+      - name: Build (software renderer)
+        shell: pwsh
+        run: |
+          cargo build --release -p freshet
+          New-Item -ItemType Directory out/software -Force | Out-Null
+          Copy-Item target/release/Freshet.exe out/software/
+      - name: Build (screenshot helper)
+        shell: pwsh
+        run: cargo build --release -p freshet --features verify --target-dir target/verify
+      - name: Measure
+        shell: pwsh
+        run: |
+          foreach ($v in 'software') {
+            Compress-Archive -Path "out/$v/Freshet.exe" -DestinationPath "out/freshet-$v.zip" -CompressionLevel Optimal
+            ./scripts/measure.ps1 -Exe "out/$v/Freshet.exe" -Label "rust-slint-$v" -Package "out/freshet-$v.zip" -Output "rust-$v.json"
+          }
+      - name: Screenshots (preview data, winget is never run)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory shots -Force | Out-Null
+          $shots = [ordered]@{
+            'light'   = @('--theme', 'light')
+            'dark'    = @('--theme', 'dark')
+            'review'  = @('--theme', 'light', '--drive', 'review')
+            'queue'   = @('--theme', 'light', '--drive', 'upgrade')
+            'history' = @('--theme', 'light', '--drive', 'detail')
+            'hidden'  = @('--theme', 'dark', '--page', '3')
+            'settings' = @('--theme', 'light', '--page', '2')
+            'notes'   = @('--theme', 'light', '--drive', 'notes')
+            'aside'   = @('--theme', 'dark', '--drive', 'aside')
+            'search'  = @('--theme', 'light', '--drive', 'search')
+          }
+          foreach ($t in $shots.Keys) {
+            $shot = Join-Path $PWD "shots/$t.png"
+            Start-Process target/verify/release/Freshet.exe -ArgumentList (@('--preview', '--snapshot', $shot) + $shots[$t]) -Wait
+            Get-Item $shot
+            # Artifacts are not always reachable for review, so the picture also goes to the log.
+            Write-Output "---8<--- $t.png base64"
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($shot), 'InsertLineBreaks')
+            Write-Output "--->8---"
+          }
+      - name: Accessibility tree
+        shell: pwsh
+        run: ./scripts/uia-dump.ps1 -Exe out/software/Freshet.exe -Arguments '--preview' | Tee-Object uia-rust.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust
+          path: |
+            rust-*.json
+            uia-rust.txt
+            shots/

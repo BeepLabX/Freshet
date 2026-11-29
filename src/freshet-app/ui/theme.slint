@@ -1,0 +1,41 @@
+// Colours copied from src/Freshet/Theme.cs so 2.0 keeps the 1.x look.
+export global Theme {
+    in-out property <bool> dark: false;
+    in-out property <bool> high-contrast: false;
+    in-out property <bool> reduce-motion: false;
+
+    // System colours, set from Rust when Windows high contrast is on.
+    in-out property <color> hc-window;
+    in-out property <color> hc-control;
+    in-out property <color> hc-window-text;
+    in-out property <color> hc-gray-text;
+    in-out property <color> hc-highlight;
+    in-out property <color> hc-hot-track;
+    in-out property <color> hc-highlight-text;
+
+    out property <color> bg: high-contrast ? hc-window : dark ? #14181F : #F5F7FA;
+    out property <color> surface: high-contrast ? hc-window : dark ? #1C222B : #FFFFFF;
+    out property <color> surface-alt: high-contrast ? hc-control : dark ? #232A35 : #F3F6FB;
+    out property <color> alt-row: high-contrast ? hc-window : dark ? #1F252F : #FAFBFE;
+    out property <color> held-row: high-contrast ? hc-control : dark ? #262C36 : #EEF1F5;
+    out property <color> text: high-contrast ? hc-window-text : dark ? #E6EAF0 : #263445;
+    out property <color> muted: high-contrast ? hc-gray-text : dark ? #9AA6B8 : #718096;
+    out property <color> subtle: high-contrast ? hc-gray-text : dark ? #6E7A8C : #A3ACBA;
+    out property <color> border: high-contrast ? hc-window-text : dark ? #2E3744 : #E4EAF3;
+    out property <color> accent: high-contrast ? hc-highlight : dark ? #4C94FF : #3182F6;
+    out property <color> accent-text: high-contrast ? hc-hot-track : dark ? #8AB4F8 : #4169C4;
+    out property <color> accent-soft: high-contrast ? hc-window : dark ? #1E2B42 : #EAF0FF;
+    out property <color> accent-border: high-contrast ? hc-window-text : dark ? #2F4670 : #CFDBFC;
+    out property <color> selection: high-contrast ? hc-control : dark ? #22324D : #EDF2FF;
+    out property <color> focus-ring: high-contrast ? hc-highlight : dark ? #8AB4F8 : #165FC0;
+    out property <color> on-accent: high-contrast ? hc-highlight-text : #FFFFFF;
+    out property <color> warning: high-contrast ? hc-window-text : dark ? #E8B45A : #A46B14;
+    out property <color> warn-soft: high-contrast ? hc-window : dark ? #3A2E1A : #FFF4E5;
+    out property <color> success: high-contrast ? hc-window-text : dark ? #7FC2A8 : #477163;
+    out property <color> danger: high-contrast ? hc-window-text : dark ? #F28B82 : #BE4545;
+    out property <color> hero1: high-contrast ? hc-window : dark ? #1B2740 : #EDF5FF;
+    out property <color> hero2: high-contrast ? hc-window : dark ? #1F2238 : #F0F2FF;
+
+    out property <duration> motion: reduce-motion ? 0ms : 120ms;
+    out property <string> icon-font: "Segoe Fluent Icons";
+}

@@ -1,0 +1,28 @@
+{
+  "ReduceMotion": false,
+  "SilentInstall": true,
+  "ScanOnLaunch": false,
+  "LastScan": "오늘 09:12",
+  "ExcludedIds": [
+    "winget/Git.Git"
+  ],
+  "HiddenPackages": [
+    {
+      "Name": "카카오톡",
+      "Id": "Kakao.KakaoTalk",
+      "Source": "winget"
+    }
+  ],
+  "SkippedVersions": [
+    {
+      "Key": "winget/Mozilla.Firefox",
+      "Version": "146.0"
+    }
+  ],
+  "InstallModes": [
+    {
+      "Key": "winget/Adobe.Acrobat.Reader.64-bit",
+      "Mode": "interactive"
+    }
+  ]
+}
