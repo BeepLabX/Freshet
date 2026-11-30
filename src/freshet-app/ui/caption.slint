@@ -1,0 +1,62 @@
+import { Theme } from "theme.slint";
+
+// The window's own title bar on Windows, the way Windows 11 apps draw it: the
+// sidebar and page run to the top edge, and these buttons stand in for the
+// system ones. Rust keeps the native frame (shadow, resize edges, snap), does the
+// hit-testing and handles the clicks, so Windows still offers snap layouts over
+// maximize. Slint only draws the buttons. Off everywhere else: the system frame stays.
+export global Caption {
+    in property <bool> enabled;
+    in property <bool> active: true;
+    in property <bool> maximized;
+    // 0 none, 1 minimize, 2 maximize, 3 close.
+    in property <int> hover;
+    in property <int> pressed;
+    // platform.rs hit-tests with the same sizes (CAPTION_HEIGHT, BUTTON_WIDTH).
+    out property <length> height: 40px;
+    out property <length> button-width: 46px;
+    // Screen readers press the buttons through here; the mouse goes through Rust.
+    callback command(int);
+}
+
+component CaptionButton inherits Rectangle {
+    in property <int> kind;
+    in property <string> glyph;
+    in property <string> label;
+    property <bool> hot: Caption.hover == root.kind;
+    property <bool> down: self.hot && Caption.pressed == root.kind;
+    property <bool> close: root.kind == 3;
+
+    width: Caption.button-width;
+    height: Caption.height;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { Caption.command(root.kind); }
+
+    // Windows 11 caption buttons: a faint wash on hover, red behind close.
+    background: !root.hot ? transparent
+        : Theme.high-contrast ? Theme.accent
+        : root.close ? (root.down ? #C42B1CE6 : #C42B1C)
+        : Theme.dark ? (root.down ? #FFFFFF0B : #FFFFFF14)
+        : (root.down ? #0000000A : #00000012);
+    animate background { duration: Theme.motion; }
+
+    Text {
+        text: root.glyph;
+        font-family: Theme.icon-font;
+        font-size: 10px;
+        accessible-role: none;
+        color: root.hot && (root.close || Theme.high-contrast) ? Theme.on-accent
+            : Caption.active ? Theme.text : Theme.subtle;
+        animate color { duration: Theme.motion; }
+    }
+}
+
+export component CaptionButtons inherits HorizontalLayout {
+    width: 3 * Caption.button-width;
+    height: Caption.height;
+    spacing: 0;
+    CaptionButton { kind: 1; glyph: "\u{E921}"; label: "최소화"; }
+    CaptionButton { kind: 2; glyph: Caption.maximized ? "\u{E923}" : "\u{E922}"; label: Caption.maximized ? "이전 크기로 복원" : "최대화"; }
+    CaptionButton { kind: 3; glyph: "\u{E8BB}"; label: "닫기"; }
+}

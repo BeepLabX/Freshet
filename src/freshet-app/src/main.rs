@@ -102,12 +102,30 @@ fn main() {
     }
     app::App::install(&ui, storage, prefs, backend, app::Options { preview, system_reduce_motion, theme });
 
+    let commands = ui.as_weak();
+    ui.global::<Caption>().on_command(move |kind| {
+        if let Some(ui) = commands.upgrade() {
+            platform::caption_command(ui.window(), kind);
+        }
+    });
+
     ui.show().unwrap_or_else(|e| fail(&e.to_string()));
     let weak = ui.as_weak();
     slint::Timer::single_shot(Duration::ZERO, move || {
         if let Some(ui) = weak.upgrade() {
             let t = ui.global::<Theme>();
             platform::style_title_bar(ui.window(), t.get_bg(), t.get_text(), t.get_dark());
+            let caption = ui.as_weak();
+            let custom = platform::custom_caption(ui.window(), move |state| {
+                if let Some(ui) = caption.upgrade() {
+                    let c = ui.global::<Caption>();
+                    c.set_hover(state.hover);
+                    c.set_pressed(state.pressed);
+                    c.set_active(state.active);
+                    c.set_maximized(state.maximized);
+                }
+            });
+            ui.global::<Caption>().set_enabled(custom);
             freshet_core::process::elevated::OWNER_WINDOW.store(platform::window_handle(ui.window()), std::sync::atomic::Ordering::Relaxed);
         }
         app::App::started();
