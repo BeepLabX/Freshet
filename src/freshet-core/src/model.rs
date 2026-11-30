@@ -187,10 +187,14 @@ impl HistoryEntry {
         if self.outcome != "failed" {
             return None;
         }
-        Some(self.exit_code.and_then(crate::explain::exit_code).unwrap_or(crate::explain::Reason {
+        let mut reason = self.exit_code.and_then(crate::explain::exit_code).unwrap_or(crate::explain::Reason {
             short: "",
             next: "원본 로그에서 자세한 내용을 확인한 뒤 다시 시도하세요.",
-        }))
+        });
+        if self.elevated && self.exit_code.is_some_and(crate::explain::may_need_admin) {
+            reason.next = crate::explain::ELEVATED_STILL_FAILED;
+        }
+        Some(reason)
     }
 
     /// The result column: the outcome, with the reason when one is known.
@@ -290,6 +294,9 @@ pub struct Preferences {
     pub prerelease_updates: bool,
     /// `source/id` of apps that install only with administrator rights.
     pub admin_packages: Vec<String>,
+    /// `source/id` of apps installed for all users that the user chose to
+    /// update without administrator rights anyway.
+    pub plain_packages: Vec<String>,
     /// "system" follows Windows; "light" or "dark" fixes the look.
     pub theme: String,
 }
@@ -307,6 +314,7 @@ impl Default for Preferences {
             install_modes: Vec::new(),
             prerelease_updates: false,
             admin_packages: Vec::new(),
+            plain_packages: Vec::new(),
             theme: "system".into(),
         }
     }
@@ -339,6 +347,8 @@ struct RawPreferences {
     prerelease_updates: Option<serde_json::Value>,
     #[serde(default)]
     admin_packages: Option<Vec<serde_json::Value>>,
+    #[serde(default)]
+    plain_packages: Option<Vec<serde_json::Value>>,
     #[serde(default)]
     theme: Option<serde_json::Value>,
 }
@@ -426,6 +436,7 @@ impl Preferences {
             install_modes: lenient(raw.install_modes, |v: &InstallChoice| !v.key.trim().is_empty() && matches!(v.mode.as_str(), "silent" | "interactive")),
             prerelease_updates: raw.prerelease_updates.and_then(|v| v.as_bool()).unwrap_or(false),
             admin_packages: lenient(raw.admin_packages, |v: &String| !v.trim().is_empty()),
+            plain_packages: lenient(raw.plain_packages, |v: &String| !v.trim().is_empty()),
             theme: raw.theme.as_ref().and_then(|v| v.as_str()).filter(|v| matches!(*v, "system" | "light" | "dark")).unwrap_or("system").into(),
         })
     }
@@ -464,6 +475,38 @@ impl Preferences {
             self.admin_packages.push(key);
         }
         true
+    }
+
+    /// The user turned administrator rights off for an app installed for all users.
+    pub fn prefers_plain(&self, p: &Package) -> bool {
+        let key = p.hold_key();
+        self.plain_packages.iter().any(|k| same_name(k, &key))
+    }
+
+    /// Whether `p` is updated with administrator rights: when remembered as
+    /// needing them, or when it is installed for all users (`machine_wide`)
+    /// and the user hasn't turned that off.
+    pub fn runs_elevated(&self, p: &Package, machine_wide: bool) -> bool {
+        self.needs_admin(p) || (machine_wide && !self.prefers_plain(p))
+    }
+
+    /// Turns administrator rights on or off for `p`, so that `runs_elevated`
+    /// gives `on`. Returns whether anything changed.
+    pub fn set_elevated(&mut self, p: &Package, machine_wide: bool, on: bool) -> bool {
+        let before = (self.admin_packages.clone(), self.plain_packages.clone());
+        let key = p.hold_key();
+        self.plain_packages.retain(|k| !same_name(k, &key));
+        if on {
+            if !machine_wide {
+                self.set_needs_admin(p, true);
+            }
+        } else {
+            self.set_needs_admin(p, false);
+            if machine_wide {
+                self.plain_packages.push(key);
+            }
+        }
+        (self.admin_packages.clone(), self.plain_packages.clone()) != before
     }
 
     pub fn is_skipped(&self, p: &Package) -> bool {

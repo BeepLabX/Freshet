@@ -17,6 +17,18 @@ const BY_HAND: &str = "앱 제작사의 안내에 따라 직접 업데이트하�
 const READ_LOG: &str = "원본 로그에서 설치 프로그램이 남긴 내용을 확인한 뒤 다시 시도하세요.";
 const AS_ADMIN: &str = "다음에 이 앱을 업데이트하면 관리자 권한으로 설치합니다. 이력 상세의 ‘관리자 권한으로 다시 시도’로 바로 다시 할 수도 있습니다.";
 
+const ADMIN_OR_LOG: &str = "모든 사용자용으로 설치된 앱은 관리자 권한이 있어야 바꿀 수 있습니다. 이력 상세의 ‘관리자 권한으로 다시 시도’로 다시 해 보세요. 그래도 실패하면 원본 로그를 확인하세요.";
+/// The same failures when the attempt already had administrator rights.
+pub const ELEVATED_STILL_FAILED: &str = "관리자 권한으로도 실패했습니다. 앱을 완전히 닫고 PC를 다시 시작한 뒤 다시 시도하세요. 계속되면 원본 로그에서 설치 프로그램이 남긴 내용을 확인하세요.";
+
+/// Windows Installer and winget codes that a machine-wide install gives when run
+/// without administrator rights, though other causes give them too:
+/// 1603 (fatal error), 1925/1730 (needs admin to install/remove),
+/// MSI install failed, and running the old version's uninstaller failed.
+pub fn may_need_admin(code: i32) -> bool {
+    matches!(code as u32, 1603 | 1925 | 1730 | 0x8A150049 | 0x8A150030)
+}
+
 /// winget's "command requires administrator privileges".
 const REQUIRES_ADMIN: u32 = 0x8A150019;
 /// ERROR_PACKAGED_SERVICE_REQUIRES_ADMIN_PRIVILEGES: an MSIX package with a
@@ -64,11 +76,15 @@ pub fn exit_code(code: i32) -> Option<Reason> {
         1602 => ("설치 취소됨", "설치 창에서 취소되었습니다. 원하면 다시 시도하세요."),
         1618 => ("다른 설치가 진행 중", "다른 설치가 끝난 뒤 다시 시도하세요."),
         1638 => ("다른 버전이 설치됨", REFRESH),
-        1603 | 0x80073CF9 => ("설치 프로그램 오류", READ_LOG),
+        1925 | 1730 => ("관리자 권한 필요", ADMIN_OR_LOG),
+        1603 => ("설치 프로그램 오류", ADMIN_OR_LOG),
+        0x80073CF9 => ("설치 프로그램 오류", READ_LOG),
+        0x8A150049 => ("MSI 설치 실패", ADMIN_OR_LOG),
+        0x8A150030 => ("이전 버전 제거 실패", ADMIN_OR_LOG),
         0x8A15006D => ("서비스 사용 중", RETRY_LATER),
         0x8A15001E => ("Store 설치 실패", "Microsoft Store 앱에서 직접 업데이트해 보세요."),
         0x8A150108 => ("설치 중 오류", "앱 제작사의 지원 안내를 확인하세요."),
-        0x8A150006 | 0x8A150049 | 0x8A150115 => ("설치 프로그램 오류", READ_LOG),
+        0x8A150006 | 0x8A150115 => ("설치 프로그램 오류", READ_LOG),
         _ => return None,
     };
     Some(Reason { short, next })

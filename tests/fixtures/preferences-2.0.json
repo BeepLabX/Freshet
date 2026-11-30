@@ -29,5 +29,8 @@
   "AdminPackages": [
     "winget/Microsoft.WSL"
   ],
+  "PlainPackages": [
+    "winget/Microsoft.PowerShell"
+  ],
   "Theme": "dark"
 }
