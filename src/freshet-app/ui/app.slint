@@ -1,11 +1,12 @@
 import { ListView, AboutSlint, Palette, TextEdit, ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
+import { Caption, CaptionButtons } from "caption.slint";
 import { Button, Check, CheckRow, NavItem, Card, SearchBox, BusyBar, ProgressLine, Toggle, Segmented, StatusPill, Spinner, DoneMark } from "widgets.slint";
 import "../../Freshet/Assets/Fonts/Pretendard-Regular.otf";
 import "../../Freshet/Assets/Fonts/Pretendard-SemiBold.otf";
 import "../../Freshet/Assets/Fonts/Pretendard-Bold.otf";
 
-export { Theme }
+export { Theme, Caption }
 
 // Status colours: 0 muted, 1 accent, 2 warning, 3 success, 4 danger.
 export struct UpdateRow {
@@ -1074,4 +1075,7 @@ export component AppWindow inherits Window {
         width: min(root.width - 80px, 560px); height: min(root.height - 80px, self.natural-height);
         x: (root.width - self.width) / 2; y: (root.height - self.height) / 2 + self.lift;
     }
+
+    // Last, so the buttons stay clear above an open dialog's dimming, as Windows does.
+    if Caption.enabled: CaptionButtons { x: root.width - self.width; y: 0; }
 }
