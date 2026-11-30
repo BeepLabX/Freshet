@@ -108,6 +108,8 @@ jobs:
             'history' = @('--theme', 'light', '--drive', 'detail')
             'hidden'  = @('--theme', 'dark', '--page', '3')
             'settings' = @('--theme', 'light', '--page', '2')
+            'settings-dark' = @('--theme', 'dark', '--drive', 'selfupdate')
+            'checked' = @('--theme', 'light', '--drive', 'checked')
             'notes'   = @('--theme', 'light', '--drive', 'notes')
             'aside'   = @('--theme', 'dark', '--drive', 'aside')
             'search'  = @('--theme', 'light', '--drive', 'search')

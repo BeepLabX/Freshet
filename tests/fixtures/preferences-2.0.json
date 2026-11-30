@@ -28,5 +28,6 @@
   "PrereleaseUpdates": true,
   "AdminPackages": [
     "winget/Microsoft.WSL"
-  ]
+  ],
+  "Theme": "dark"
 }

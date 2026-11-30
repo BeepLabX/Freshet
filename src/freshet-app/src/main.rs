@@ -95,12 +95,12 @@ fn main() {
     };
 
     let ui = AppWindow::new().unwrap_or_else(|e| fail(&e.to_string()));
-    let system_reduce_motion = apply_look(&ui, arg_value(&args, "--theme").as_deref());
-    ui.set_version(format!("Freshet {}", env!("CARGO_PKG_VERSION")).into());
+    let theme = arg_value(&args, "--theme");
+    let system_reduce_motion = apply_look(&ui, theme.as_deref());
     if let Some(page) = arg_value(&args, "--page").and_then(|v| v.parse().ok()) {
         ui.set_page(page);
     }
-    app::App::install(&ui, storage, prefs, backend, app::Options { preview, system_reduce_motion });
+    app::App::install(&ui, storage, prefs, backend, app::Options { preview, system_reduce_motion, theme });
 
     ui.show().unwrap_or_else(|e| fail(&e.to_string()));
     let weak = ui.as_weak();

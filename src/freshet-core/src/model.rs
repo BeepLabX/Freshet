@@ -290,6 +290,8 @@ pub struct Preferences {
     pub prerelease_updates: bool,
     /// `source/id` of apps that install only with administrator rights.
     pub admin_packages: Vec<String>,
+    /// "system" follows Windows; "light" or "dark" fixes the look.
+    pub theme: String,
 }
 
 impl Default for Preferences {
@@ -305,6 +307,7 @@ impl Default for Preferences {
             install_modes: Vec::new(),
             prerelease_updates: false,
             admin_packages: Vec::new(),
+            theme: "system".into(),
         }
     }
 }
@@ -336,6 +339,8 @@ struct RawPreferences {
     prerelease_updates: Option<serde_json::Value>,
     #[serde(default)]
     admin_packages: Option<Vec<serde_json::Value>>,
+    #[serde(default)]
+    theme: Option<serde_json::Value>,
 }
 
 fn lenient<T: serde::de::DeserializeOwned>(values: Option<Vec<serde_json::Value>>, valid: impl Fn(&T) -> bool) -> Vec<T> {
@@ -421,6 +426,7 @@ impl Preferences {
             install_modes: lenient(raw.install_modes, |v: &InstallChoice| !v.key.trim().is_empty() && matches!(v.mode.as_str(), "silent" | "interactive")),
             prerelease_updates: raw.prerelease_updates.and_then(|v| v.as_bool()).unwrap_or(false),
             admin_packages: lenient(raw.admin_packages, |v: &String| !v.trim().is_empty()),
+            theme: raw.theme.as_ref().and_then(|v| v.as_str()).filter(|v| matches!(*v, "system" | "light" | "dark")).unwrap_or("system").into(),
         })
     }
 

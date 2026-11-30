@@ -865,7 +865,7 @@ fn fixture_is_what_2_0_writes() {
     let p = Preferences::parse(fixture).unwrap();
     assert_eq!(p.skipped_versions.len(), 1);
     assert_eq!(p.install_modes.len(), 1);
-    assert!(p.prerelease_updates && p.admin_packages.len() == 1);
+    assert!(p.prerelease_updates && p.admin_packages.len() == 1 && p.theme == "dark");
     assert_eq!(p.to_json().trim_end(), fixture.trim_end(), "the fixture matches 2.0's own output");
 }
 
@@ -937,6 +937,13 @@ fn admin_and_prerelease_preferences() {
     assert!(!parsed.prerelease_updates && parsed.admin_packages == ["winget/Microsoft.WSL"], "Bad values in the new fields are dropped, not fatal");
     let parsed = Preferences::parse(r#"{"PrereleaseUpdates":true}"#).unwrap();
     assert!(parsed.prerelease_updates);
+    assert_eq!(p.theme, "system", "The look follows Windows unless chosen");
+    for (json, theme) in [(r#"{"Theme":"dark"}"#, "dark"), (r#"{"Theme":"light"}"#, "light"), (r#"{"Theme":"blue"}"#, "system"), (r#"{"Theme":3}"#, "system"), (r#"{"Theme":null}"#, "system")] {
+        assert_eq!(Preferences::parse(json).unwrap().theme, theme, "{json}");
+    }
+    let mut themed = Preferences::default();
+    themed.theme = "dark".into();
+    assert_eq!(Preferences::parse(&themed.to_json()).unwrap().theme, "dark", "The chosen look survives a save");
     let mut prefs = Preferences::default();
     let wsl = Package { name: "WSL".into(), id: "Microsoft.WSL".into(), source: "winget".into(), installed: "2.7.14.0".into(), available: "3.0.5".into() };
     assert!(!prefs.needs_admin(&wsl));

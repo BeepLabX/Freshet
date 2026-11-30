@@ -22,7 +22,7 @@ use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedString, VecMode
 use crate::backend::Backend;
 use crate::selfupdate::{self, Info, Updater};
 use crate::platform;
-use crate::{AppWindow, Dialog, HiddenRow, History, HistoryRow, Hidden, Review, ReviewRow, Settings, Theme, UpdateRow, Updates};
+use crate::{About, AppWindow, Dialog, HiddenRow, History, HistoryRow, Hidden, Review, ReviewRow, Settings, Theme, UpdateRow, Updates};
 
 const STORE: &str = "ms-windows-store://pdp/?ProductId=9NBLGGH4NNS1";
 const WINGET_HELP: &str = "https://learn.microsoft.com/windows/package-manager/winget/";
@@ -56,6 +56,9 @@ struct Run {
     done: usize,
     /// Failures that showed the app needs administrator rights.
     admin_needed: usize,
+    /// The row updating now, and the rows this run updated.
+    current: Option<usize>,
+    updated: Vec<usize>,
     _timer: slint::Timer,
 }
 
@@ -70,6 +73,8 @@ struct Finish {
 pub struct Options {
     pub preview: bool,
     pub system_reduce_motion: bool,
+    /// `--theme light|dark`, for screenshots: wins over the setting.
+    pub theme: Option<String>,
 }
 
 pub struct App {
@@ -112,11 +117,16 @@ pub struct App {
     updater: Option<Arc<Updater>>,
     /// A newer Freshet the feed offers, once checked.
     offer: Option<Arc<Info>>,
+    /// Whether Freshet knows yet if it can update itself.
+    updater_known: bool,
+    /// A check is out; true when someone pressed 업데이트 확인 for it.
+    update_check: Option<bool>,
     self_updating: bool,
     /// The pre-release setting, read by the updater at every check.
     prerelease: Arc<AtomicBool>,
     _update_timer: slint::Timer,
     notify_timer: slint::Timer,
+    cascade_timer: slint::Timer,
     _log_timer: slint::Timer,
 }
 
@@ -181,10 +191,13 @@ impl App {
             checking: false,
             updater: None,
             offer: None,
+            updater_known: false,
+            update_check: None,
             self_updating: false,
             prerelease: Arc::new(AtomicBool::new(false)),
             _update_timer: slint::Timer::default(),
             notify_timer: slint::Timer::default(),
+            cascade_timer: slint::Timer::default(),
             _log_timer: log_timer,
         };
         app.prerelease.store(app.prefs.prerelease_updates, Ordering::Relaxed);
@@ -196,6 +209,10 @@ impl App {
             a.ui.global::<Settings>().set_storage_path(s(a.storage.root().display().to_string()));
             a.ui.set_status_text(s(if a.options.preview { "미리보기 모드 · 실제 업데이트는 실행되지 않습니다" } else { "준비되었습니다" }));
             a.apply_motion();
+            a.apply_theme();
+            let about = a.ui.global::<About>();
+            about.set_version(s(format!("Freshet {}", env!("CARGO_PKG_VERSION"))));
+            about.set_note(s(if a.options.preview { "미리보기에서는 Freshet 업데이트를 확인하지 않습니다." } else { "열 때와 6시간마다 자동으로 확인합니다." }));
             a.render_settings();
             a.render_history();
             a.render_hidden();
@@ -221,37 +238,114 @@ impl App {
     fn start_update_checks(&mut self) {
         let (lifetime, prerelease) = (self.lifetime.clone(), self.prerelease.clone());
         std::thread::spawn(move || {
-            let Some(updater) = Updater::new(prerelease) else {
+            let updater = Updater::new(prerelease).map(Arc::new);
+            if lifetime.load(Ordering::Relaxed) {
                 return;
-            };
-            if !lifetime.load(Ordering::Relaxed) {
-                let updater = Arc::new(updater);
-                post(move |a| {
-                    a.updater = Some(updater);
-                    a.check_for_update();
-                    a._update_timer.start(slint::TimerMode::Repeated, Duration::from_secs(6 * 3600), || {
-                        with_app(|a| a.check_for_update());
-                    });
-                });
             }
+            post(move |a| {
+                a.updater_known = true;
+                let pressed = a.update_check.take().is_some_and(|manual| manual);
+                if updater.is_none() {
+                    if pressed {
+                        a.check_for_update(true);
+                    }
+                    return;
+                }
+                a.updater = updater;
+                a.check_for_update(pressed);
+                a._update_timer.start(slint::TimerMode::Repeated, Duration::from_secs(6 * 3600), || {
+                    with_app(|a| a.check_for_update(false));
+                });
+            });
         });
     }
 
-    fn check_for_update(&mut self) {
-        let Some(updater) = self.updater.clone().filter(|_| !self.self_updating) else {
+    /// `manual`: someone pressed 업데이트 확인, so the result is shown either way.
+    fn check_for_update(&mut self, manual: bool) {
+        if self.self_updating {
             return;
-        };
-        std::thread::spawn(move || {
-            // A failed check stays quiet: the next one retries.
-            if let Ok(found) = updater.check() {
-                post(move |a| {
-                    if !a.self_updating {
-                        a.ui.set_self_update_version(s(found.as_ref().map(selfupdate::version).unwrap_or_default()));
-                        a.offer = found.map(Arc::new);
-                    }
+        }
+        let about = self.ui.global::<About>();
+        if manual {
+            about.set_check(1);
+            about.set_note(s("Freshet 업데이트 목록을 확인하고 있습니다…"));
+        }
+        if let Some(out) = self.update_check.as_mut() {
+            // One check at a time; its answer is shown if anyone pressed.
+            *out |= manual;
+            return;
+        }
+        if self.options.preview {
+            if manual {
+                // No feed in the preview: pretend, so the states can be seen.
+                self.update_check = Some(true);
+                let found = std::env::var("FRESHET_PREVIEW_UPDATE").ok();
+                slint::Timer::single_shot(Duration::from_millis(900), move || {
+                    with_app(|a| a.preview_checked(found));
                 });
             }
+            return;
+        }
+        let Some(updater) = self.updater.clone() else {
+            if !self.updater_known {
+                // Still finding out; the answer comes with the first check.
+                self.update_check = Some(manual);
+            } else if manual {
+                about.set_check(3);
+                about.set_note(s("설치한 Freshet에서만 확인할 수 있습니다. Setup으로 설치하면 자동으로 업데이트됩니다."));
+            }
+            return;
+        };
+        self.update_check = Some(manual);
+        std::thread::spawn(move || {
+            let result = updater.check();
+            post(move |a| a.update_checked(result.map(|found| found.map(Arc::new))));
         });
+    }
+
+    fn update_checked(&mut self, result: Result<Option<Arc<Info>>, String>) {
+        let manual = self.update_check.take().unwrap_or(false);
+        if self.self_updating {
+            return;
+        }
+        let about = self.ui.global::<About>();
+        let when = Local::now().format("%m.%d %H:%M");
+        match result {
+            Ok(found) => {
+                about.set_new_version(s(found.as_deref().map(selfupdate::version).unwrap_or_default()));
+                about.set_check(if manual && found.is_none() { 2 } else { 0 });
+                about.set_note(s(match (&found, manual) {
+                    (Some(_), _) => format!("새 버전이 있습니다 · {when} 확인"),
+                    (None, true) => format!("최신 버전입니다 · {when} 확인"),
+                    (None, false) => format!("최신 버전 · 마지막 확인 {when} · 6시간마다 자동으로 확인합니다"),
+                }));
+                self.offer = found;
+            }
+            // A failed automatic check stays quiet: the next one retries.
+            Err(e) if manual => {
+                about.set_check(3);
+                about.set_note(s(format!("확인하지 못했습니다. 인터넷 연결을 확인한 뒤 다시 눌러 주세요. ({e})")));
+            }
+            Err(_) => {}
+        }
+    }
+
+    /// The preview's stand-in for a check: up to date, or the version in FRESHET_PREVIEW_UPDATE.
+    fn preview_checked(&mut self, found: Option<String>) {
+        self.update_check = None;
+        let about = self.ui.global::<About>();
+        let when = Local::now().format("%m.%d %H:%M");
+        match found {
+            Some(v) => {
+                about.set_new_version(s(v));
+                about.set_check(0);
+                about.set_note(s(format!("새 버전이 있습니다 · {when} 확인")));
+            }
+            None => {
+                about.set_check(2);
+                about.set_note(s(format!("최신 버전입니다 · {when} 확인")));
+            }
+        }
     }
 
     fn self_update(&mut self) {
@@ -265,7 +359,7 @@ impl App {
             return;
         };
         self.self_updating = true;
-        self.ui.set_self_update_busy(true);
+        self.ui.global::<About>().set_installing(true);
         let version = selfupdate::version(&info);
         self.ui.set_status_text(s(format!("Freshet {version}을 내려받고 있습니다…")));
         let lifetime = self.lifetime.clone();
@@ -296,7 +390,7 @@ impl App {
             }
             Err(e) => {
                 self.self_updating = false;
-                self.ui.set_self_update_busy(false);
+                self.ui.global::<About>().set_installing(false);
                 self.ui.set_status_text(s("Freshet 업데이트를 마치지 못했습니다."));
                 self.show_dialog("Freshet 업데이트", &format!("업데이트를 마치지 못했습니다. 지금 버전을 계속 사용할 수 있고, 설정과 이력은 그대로입니다.\n\n{e}"), "확인", "", None);
             }
@@ -322,7 +416,14 @@ impl App {
                 a.history_detail(0);
             }
             "notes" => a.row_action(0, 3),
-            "selfupdate" => a.ui.set_self_update_version(s("2.0.1")),
+            "selfupdate" => {
+                a.ui.global::<About>().set_new_version(s("2.1.0"));
+                a.ui.set_page(2);
+            }
+            "checked" => {
+                a.ui.set_page(2);
+                a.preview_checked(None);
+            }
             "aside" => {
                 // Filter down to the held and skipped rows, which sit below the fold.
                 let ids: Vec<String> = a.list.rows.iter().filter(|r| r.set_aside()).map(|r| r.package.id.clone()).collect();
@@ -379,6 +480,19 @@ impl App {
         }
     }
 
+    /// The look the setting asks for; `--theme` wins, for screenshots.
+    fn apply_theme(&self) {
+        let choice = self.options.theme.as_deref().unwrap_or(&self.prefs.theme);
+        let dark = match choice {
+            "dark" => true,
+            "light" => false,
+            _ => platform::system_look().dark,
+        };
+        let theme = self.ui.global::<Theme>();
+        theme.set_dark(dark);
+        platform::style_title_bar(self.ui.window(), theme.get_bg(), theme.get_text(), dark);
+    }
+
     fn apply_motion(&self) {
         self.ui.global::<Theme>().set_reduce_motion(self.options.system_reduce_motion || self.prefs.reduce_motion);
     }
@@ -390,6 +504,11 @@ impl App {
         let p = &r.package;
         let icon = self.icons.get(i).and_then(|x| x.as_ref());
         let hash = p.id.bytes().fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(b as usize));
+        let state = match &self.run {
+            Some(run) if run.current == Some(i) => 1,
+            Some(run) if run.updated.contains(&i) => 2,
+            _ => 0,
+        };
         UpdateRow {
             name: s(&p.name),
             id: s(&p.id),
@@ -400,6 +519,7 @@ impl App {
             size_note: s(&r.size_note),
             status: s(&r.status),
             status_kind: tone_kind(r.tone),
+            state,
             selected: r.selected,
             held: r.excluded,
             skipped: r.skipped,
@@ -504,6 +624,11 @@ impl App {
         st.set_reduce_motion(self.prefs.reduce_motion);
         st.set_silent_install(self.prefs.silent_install);
         st.set_prerelease_updates(self.prefs.prerelease_updates);
+        st.set_theme(match self.prefs.theme.as_str() {
+            "light" => 1,
+            "dark" => 2,
+            _ => 0,
+        });
     }
 
     fn append_log(&mut self, text: &str) {
@@ -615,6 +740,11 @@ impl App {
         }
         self.busy = false;
         self.visible.clear();
+        // A fresh list cascades in once; rows drawn later appear as they are.
+        u.set_cascade(true);
+        self.cascade_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(900), || {
+            with_app(|a| a.ui.global::<Updates>().set_cascade(false));
+        });
         self.render_list();
         if let Some(finish) = self.finish.take() {
             self.finish_queue(finish);
@@ -1006,7 +1136,7 @@ impl App {
         self.last_run = Some(packages.iter().map(|p| p.id.clone()).collect());
         platform::clear_notification(self.ui.window());
         platform::taskbar_progress(self.ui.window(), Some((0, packages.len() as u64)));
-        self.run = Some(Run { queue, progress: progress.clone(), started: Instant::now(), done: 0, admin_needed: 0, _timer: timer });
+        self.run = Some(Run { queue, progress: progress.clone(), started: Instant::now(), done: 0, admin_needed: 0, current: None, updated: Vec::new(), _timer: timer });
         self.render_list();
 
         // A package whose latest attempt failed or was cancelled: this run is its retry.
@@ -1076,6 +1206,7 @@ impl App {
         let total = self.run.as_ref().map_or(0, |r| r.queue.len());
         if let Some(run) = self.run.as_mut() {
             run.started = Instant::now();
+            run.current = Some(i);
         }
         self.list.rows[i].set_status("업데이트 중…", Tone::Accent);
         let name = self.list.rows[i].package.name.clone();
@@ -1113,8 +1244,13 @@ impl App {
         }
         self.list.rows[i].set_outcome(&h);
         self.list.rows[i].selected = false;
+        let updated = h.outcome == "success";
         self.history_changed(h);
         if let Some(run) = self.run.as_mut() {
+            run.current = None;
+            if updated {
+                run.updated.push(i);
+            }
             run.done += 1;
             let p = run.done as f32 / run.queue.len() as f32;
             self.ui.global::<Updates>().set_run_progress(p);
@@ -1206,11 +1342,26 @@ impl App {
             // An offer from the other channel no longer applies; look again now.
             if !self.self_updating {
                 self.offer = None;
-                self.ui.set_self_update_version(s(""));
+                self.ui.global::<About>().set_new_version(s(""));
             }
-            self.check_for_update();
+            self.check_for_update(false);
         }
         self.apply_motion();
+        self.render_settings();
+    }
+
+    fn theme_changed(&mut self, choice: i32) {
+        let previous = self.prefs.clone();
+        self.prefs.theme = match choice {
+            1 => "light",
+            2 => "dark",
+            _ => "system",
+        }
+        .into();
+        if !self.save_prefs() {
+            self.prefs = previous;
+        }
+        self.apply_theme();
         self.render_settings();
     }
 
@@ -1426,8 +1577,21 @@ fn connect(ui: &AppWindow) {
     ui.global::<Review>().on_done(|ok| {
         with_app(|a| a.review_done(ok));
     });
-    ui.on_self_update(|| {
+    st.on_theme_changed(|i| {
+        with_app(|a| a.theme_changed(i));
+    });
+    let about = ui.global::<About>();
+    about.on_install(|| {
         with_app(|a| a.self_update());
+    });
+    about.on_check_now(|| {
+        with_app(|a| a.check_for_update(true));
+    });
+    about.on_release_notes(|| {
+        with_app(|a| {
+            let v = a.ui.global::<About>().get_new_version();
+            a.open(&format!("https://github.com/BeepLabX/Freshet/releases/tag/v{v}"));
+        });
     });
     ui.window().on_close_requested(|| with_app(|a| a.close_requested()).unwrap_or(slint::CloseRequestResponse::HideWindow));
 }
