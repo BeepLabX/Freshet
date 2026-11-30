@@ -978,3 +978,18 @@ fn prerelease_feed_choice() {
     assert_eq!(newest_signed_release(&odd, "releases.win.json"), None, "A tag that isn't a plain version is never put in a URL");
     assert_eq!(newest_signed_release("not json", "releases.win.json"), None);
 }
+
+/// Programs Freshet starts (winget, and whatever an installer leaves running)
+/// never sit in the folder Freshet was started from, which may be its install folder.
+#[test]
+fn programs_start_outside_freshets_folder() {
+    let neutral = crate::process::neutral_dir();
+    assert!(neutral.is_dir());
+    #[cfg(windows)]
+    {
+        let cmd = std::path::PathBuf::from(std::env::var_os("ComSpec").expect("ComSpec"));
+        let args = ["/c".to_string(), "cd".to_string()];
+        let r = crate::process::run_program(&cmd, &args, &mut |_| {}, Duration::from_secs(30), &std::sync::atomic::AtomicBool::new(false)).unwrap();
+        assert_eq!(r.output.trim().to_lowercase(), neutral.to_string_lossy().to_lowercase());
+    }
+}
