@@ -417,7 +417,7 @@ impl App {
             }
             "notes" => a.row_action(0, 3),
             "selfupdate" => {
-                a.ui.global::<About>().set_new_version(s("2.1.0"));
+                a.ui.global::<About>().set_new_version(s("2.1.1"));
                 a.ui.set_page(2);
             }
             "checked" => {

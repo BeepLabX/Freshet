@@ -922,9 +922,13 @@ component VersionButton inherits Rectangle {
         padding-left: 10px; padding-right: 10px; spacing: 8px;
         Rectangle {
             width: 14px;
-            if root.fresh: Rectangle {
-                // A ring that keeps widening and fading around the dot.
-                property <float> t: Theme.reduce-motion ? 0 : Math.mod(animation-tick() / 1ms, 1800) / 1800;
+            // Three pulses when the news arrives, then still, so an offered
+            // update never keeps the window redrawing.
+            if root.fresh && !Theme.reduce-motion: Rectangle {
+                property <bool> pulsing: true;
+                Timer { interval: 5400ms; running: parent.pulsing; triggered => { parent.pulsing = false; } }
+                visible: self.pulsing;
+                property <float> t: self.pulsing ? Math.mod(animation-tick() / 1ms, 1800) / 1800 : 1;
                 width: 7px + 14px * t; height: self.width; border-radius: self.width / 2;
                 background: Theme.accent.with-alpha((1 - t) * 0.45);
             }
