@@ -4,9 +4,10 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fs;
+use std::io::Write;
 use std::time::Duration;
 
-use crate::engine::{self, Commands, Hooks};
+use crate::engine::{self, Attempt, Commands, ElevationCancelled, Hooks};
 use crate::model::{HiddenPackage, HistoryEntry, InstallUi, Package, Preferences};
 use crate::progress::UpdateProgress;
 use crate::sizes::{self, SizeState};
@@ -360,6 +361,8 @@ struct TestCommands {
     fail: RefCell<bool>,
     output: RefCell<String>,
     versions: RefCell<VecDeque<String>>,
+    elevated_calls: RefCell<usize>,
+    decline: RefCell<bool>,
 }
 
 impl Commands for TestCommands {
@@ -373,10 +376,27 @@ impl Commands for TestCommands {
     fn installed_version(&self, _: &Package) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
         Ok(self.versions.borrow_mut().pop_front().unwrap_or_else(|| self.after.borrow().clone()))
     }
+    fn run_elevated(
+        &self,
+        _: &Package,
+        _: InstallUi,
+        log: &std::path::Path,
+        progress: &mut dyn FnMut(&str),
+        _: Duration,
+    ) -> Result<CommandResult, Box<dyn std::error::Error + Send + Sync>> {
+        if *self.decline.borrow() {
+            return Err(Box::new(ElevationCancelled));
+        }
+        *self.elevated_calls.borrow_mut() += 1;
+        // The helper appends to the log itself.
+        fs::OpenOptions::new().append(true).open(log)?.write_all(b"elevated installer output\n")?;
+        progress("elevated installer output\n");
+        Ok(CommandResult { exit_code: *self.exit.borrow(), output: self.output.borrow().clone(), error: String::new() })
+    }
 }
 
 fn run(storage: &Storage, fake: &TestCommands, p: &Package) -> HistoryEntry {
-    engine::execute(storage, fake, p, InstallUi::Silent, Hooks { started: &mut |_| {}, progress: &mut |_| {}, verifying: &mut || {}, delay: &|| {} }).unwrap()
+    engine::execute(storage, fake, p, &Attempt::plain(InstallUi::Silent), Hooks { started: &mut |_| {}, progress: &mut |_| {}, verifying: &mut || {}, delay: &|| {} }).unwrap()
 }
 
 #[test]
@@ -800,7 +820,7 @@ mod list {
         let queue = [queued("Success"), queued("Restart"), queued("Failure")];
         let mut progress = UpdateProgress::default();
         let mut history = Vec::new();
-        let (tally, error) = run_queue(&storage, &fake, &queue, &|_| InstallUi::Silent, &AtomicBool::new(false), &|| {}, &mut |e| match e {
+        let (tally, error) = run_queue(&storage, &fake, &queue, &|_| Attempt::plain(InstallUi::Silent), &AtomicBool::new(false), &|| {}, &mut |e| match e {
             QueueEvent::Progress(t) => progress.feed(t),
             QueueEvent::Finished(_, h) => history.insert(0, h.clone()),
             _ => {}
@@ -818,7 +838,7 @@ mod list {
 
         let fake = QueueCommands::default();
         let stop = AtomicBool::new(false);
-        let (tally, _) = run_queue(&storage, &fake, &[queued("Success"), queued("Failure")], &|_| InstallUi::Silent, &stop, &|| {}, &mut |e| {
+        let (tally, _) = run_queue(&storage, &fake, &[queued("Success"), queued("Failure")], &|_| Attempt::plain(InstallUi::Silent), &stop, &|| {}, &mut |e| {
             if let QueueEvent::Started(_) = e {
                 stop.store(true, Ordering::Relaxed);
             }
@@ -833,7 +853,7 @@ mod list {
         fs::remove_dir_all(storage.root().join("history")).unwrap();
         fs::write(storage.root().join("history"), "").unwrap();
         let fake = QueueCommands::default();
-        let (tally, error) = run_queue(&storage, &fake, &[queued("Success")], &|_| InstallUi::Silent, &AtomicBool::new(false), &|| {}, &mut |_| {});
+        let (tally, error) = run_queue(&storage, &fake, &[queued("Success")], &|_| Attempt::plain(InstallUi::Silent), &AtomicBool::new(false), &|| {}, &mut |_| {});
         assert!(error.is_some() && *fake.calls.borrow() == 0 && tally.done == 0, "No installer starts when history cannot be saved");
     }
 }
@@ -845,6 +865,7 @@ fn fixture_is_what_2_0_writes() {
     let p = Preferences::parse(fixture).unwrap();
     assert_eq!(p.skipped_versions.len(), 1);
     assert_eq!(p.install_modes.len(), 1);
+    assert!(p.prerelease_updates && p.admin_packages.len() == 1);
     assert_eq!(p.to_json().trim_end(), fixture.trim_end(), "the fixture matches 2.0's own output");
 }
 
@@ -853,9 +874,107 @@ fn failure_reasons() {
     let running = HistoryEntry { outcome: "failed".into(), exit_code: Some(0x8A150101u32 as i32), ..Default::default() };
     assert_eq!(running.outcome_line(), "실패 · 앱이 실행 중");
     assert_eq!(running.failure().unwrap().next, "앱을 완전히 닫고 다시 시도하세요.");
-    let unknown = HistoryEntry { outcome: "failed".into(), exit_code: Some(1603), ..Default::default() };
+    let unknown = HistoryEntry { outcome: "failed".into(), exit_code: Some(1234), ..Default::default() };
     assert_eq!(unknown.outcome_line(), "실패", "An unknown code shows no guessed reason");
     assert!(unknown.failure().unwrap().next.contains("원본 로그"));
     let done = HistoryEntry { outcome: "success".into(), exit_code: Some(0x8A150101u32 as i32), ..Default::default() };
     assert!(done.failure().is_none() && done.outcome_line() == "완료 · 버전 확인", "Only failures get a reason");
+}
+
+#[test]
+fn admin_needed_failures() {
+    let wsl = HistoryEntry { outcome: "failed".into(), exit_code: Some(0x80073D28u32 as i32), ..Default::default() };
+    assert_eq!(wsl.outcome_line(), "실패 · 관리자 권한 필요", "WSL's MSIX code reads as needing administrator rights");
+    assert!(wsl.needed_admin());
+    let winget_admin = HistoryEntry { outcome: "failed".into(), exit_code: Some(0x8A150019u32 as i32), ..Default::default() };
+    assert!(winget_admin.needed_admin());
+    let msi = HistoryEntry { outcome: "failed".into(), exit_code: Some(1603), ..Default::default() };
+    assert!(!msi.needed_admin() && msi.outcome_line() == "실패 · 설치 프로그램 오류", "A generic installer failure is explained but not taken as an admin need");
+    let denied = HistoryEntry { outcome: "failed".into(), exit_code: Some(0x80070005u32 as i32), ..Default::default() };
+    assert!(!denied.needed_admin(), "Access denied can be antivirus: not remembered as an admin need");
+    let done = HistoryEntry { outcome: "success".into(), exit_code: Some(0x80073D28u32 as i32), ..Default::default() };
+    assert!(!done.needed_admin());
+    let elevated = HistoryEntry { outcome: "success".into(), elevated: true, ..Default::default() };
+    assert_eq!(elevated.outcome_line(), "완료 · 버전 확인 · 관리자 권한");
+    let cancelled = HistoryEntry { outcome: "cancelled".into(), elevated: true, ..Default::default() };
+    assert!(cancelled.failure().is_none() && cancelled.outcome_text() == "취소됨" && cancelled.tone() == crate::model::Tone::Muted, "A declined prompt is a cancel, not a failure");
+}
+
+#[test]
+fn elevated_attempts() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = store(&dir, "elevated-data");
+    let p = &packages()[0];
+    let fake = TestCommands { after: RefCell::new("2.7.14".into()), ..Default::default() };
+    let attempt = Attempt { ui: InstallUi::Silent, elevated: true, retry_of: "0123456789abcdef0123456789abcdef".into() };
+    let go = || engine::execute(&storage, &fake, p, &attempt, Hooks { started: &mut |_| {}, progress: &mut |_| {}, verifying: &mut || {}, delay: &|| {} }).unwrap();
+    let done = go();
+    assert_eq!(*fake.elevated_calls.borrow(), 1, "An elevated attempt goes through the elevated runner only");
+    assert!(done.outcome == "success" && done.elevated && done.retry_of == attempt.retry_of, "The installed version is still checked, and the retry link is kept");
+    let log = fs::read_to_string(&done.log_file).unwrap();
+    assert!(log.contains("관리자 권한으로 실행") && log.matches("elevated installer output").count() == 1, "The helper's output is in the log once");
+    let saved = storage.read_history().into_iter().find(|h| h.record_id == done.record_id).unwrap();
+    assert!(saved.elevated && saved.retry_of == attempt.retry_of, "Both fields survive a save");
+
+    *fake.decline.borrow_mut() = true;
+    let declined = go();
+    assert!(declined.outcome == "cancelled" && declined.exit_code.is_none() && declined.detail.contains("취소"), "A declined prompt is recorded as cancelled, not failed");
+
+    // Plain attempts write neither field, so 1.x sees the same history shape as before.
+    *fake.decline.borrow_mut() = false;
+    let plain = run(&storage, &fake, p);
+    let json = fs::read_to_string(dir.path().join("elevated-data").join("history").join(format!("{}.json", plain.record_id))).unwrap();
+    assert!(!json.contains("Elevated") && !json.contains("RetryOf"));
+    let old: HistoryEntry = serde_json::from_str(r#"{"RecordId":"x","Outcome":"failed","RetryOf":null}"#).unwrap();
+    assert!(!old.elevated && old.retry_of.is_empty(), "Older entries read without the new fields");
+}
+
+#[test]
+fn admin_and_prerelease_preferences() {
+    let p = Preferences::default();
+    assert!(!p.prerelease_updates, "Pre-release updates are off unless turned on");
+    let parsed = Preferences::parse(r#"{"PrereleaseUpdates":"yes","AdminPackages":["winget/Microsoft.WSL", 3, ""]}"#).unwrap();
+    assert!(!parsed.prerelease_updates && parsed.admin_packages == ["winget/Microsoft.WSL"], "Bad values in the new fields are dropped, not fatal");
+    let parsed = Preferences::parse(r#"{"PrereleaseUpdates":true}"#).unwrap();
+    assert!(parsed.prerelease_updates);
+    let mut prefs = Preferences::default();
+    let wsl = Package { name: "WSL".into(), id: "Microsoft.WSL".into(), source: "winget".into(), installed: "2.7.14.0".into(), available: "3.0.5".into() };
+    assert!(!prefs.needs_admin(&wsl));
+    assert!(prefs.set_needs_admin(&wsl, true) && prefs.needs_admin(&wsl) && !prefs.set_needs_admin(&wsl, true));
+    let upper = Package { id: "MICROSOFT.WSL".into(), ..wsl.clone() };
+    assert!(prefs.needs_admin(&upper), "Matched like holds, ignoring case");
+    assert!(prefs.set_needs_admin(&upper, false) && prefs.admin_packages.is_empty());
+}
+
+#[test]
+fn quiet_installs_get_a_hint() {
+    use crate::progress::{QUIET_WARNING, quiet_note};
+    assert!(quiet_note(Duration::from_secs(9 * 60 + 59)).is_none());
+    assert!(quiet_note(QUIET_WARNING).unwrap().contains("권한 확인 창"));
+    let mut p = UpdateProgress::default();
+    p.feed("\r-\r\\\r|\r/");
+    assert!(!p.is_quiet(), "Fresh progress is not quiet");
+}
+
+#[cfg(feature = "net")]
+#[test]
+fn prerelease_feed_choice() {
+    use crate::feed::newest_signed_release;
+    let feed = |tag: &str, draft: bool, at: &str, signed: bool| {
+        let assets = if signed { r#"[{"name":"releases.win.json"},{"name":"releases.win.json.sig"}]"# } else { r#"[{"name":"Freshet-1.0.1.zip"}]"# };
+        format!(r#"{{"tag_name":"{tag}","draft":{draft},"prerelease":true,"published_at":{at},"assets":{assets}}}"#)
+    };
+    let list = format!(
+        "[{},{},{},{}]",
+        feed("v2.1.0-beta.1", true, "null", true),
+        feed("v2.0.0-alpha.3", false, r#""2026-11-29T23:26:55Z""#, true),
+        feed("v1.0.2", false, r#""2026-12-01T00:00:00Z""#, false),
+        feed("v2.0.0", false, r#""2026-11-30T10:00:00Z""#, true)
+    );
+    assert_eq!(newest_signed_release(&list, "releases.win.json").as_deref(), Some("v2.0.0"), "Newest signed, published release; drafts and 1.x releases are passed over");
+    let unsigned = format!("[{}]", feed("v2.0.0", false, r#""2026-11-30T10:00:00Z""#, false));
+    assert_eq!(newest_signed_release(&unsigned, "releases.win.json"), None);
+    let odd = format!("[{}]", feed("v2/../../x", false, r#""2026-11-30T10:00:00Z""#, true));
+    assert_eq!(newest_signed_release(&odd, "releases.win.json"), None, "A tag that isn't a plain version is never put in a URL");
+    assert_eq!(newest_signed_release("not json", "releases.win.json"), None);
 }

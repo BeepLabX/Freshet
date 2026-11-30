@@ -44,3 +44,21 @@ pub fn verify(feed: &[u8], signature: &str, public_key: Option<&str>) -> Result<
     let sig = from_hex(signature).filter(|s| s.len() == 64).ok_or(FeedError::Malformed)?;
     UnparsedPublicKey::new(&ED25519, key).verify(feed, &sig).map_err(|_| FeedError::BadSignature)
 }
+
+/// From GitHub's release list (`/repos/{owner}/{repo}/releases`), the tag of
+/// the newest published release, pre-releases included, that carries a signed
+/// `feed_name` (e.g. `releases.win.json`). Drafts and releases without the
+/// signed feed (1.x) are passed over. The tag is used only as a path segment
+/// and must be a plain version tag; the feed's signature is checked as usual.
+pub fn newest_signed_release(list_json: &str, feed_name: &str) -> Option<String> {
+    let releases: Vec<serde_json::Value> = serde_json::from_str(list_json).ok()?;
+    let signature = format!("{feed_name}.sig");
+    let has = |r: &serde_json::Value, name: &str| r["assets"].as_array().is_some_and(|a| a.iter().any(|x| x["name"].as_str() == Some(name)));
+    let plain_tag = |t: &str| t.len() <= 64 && t.starts_with('v') && t.bytes().all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b));
+    releases
+        .iter()
+        .filter(|r| r["draft"].as_bool() == Some(false) && has(r, feed_name) && has(r, &signature))
+        .filter_map(|r| Some((r["published_at"].as_str()?, r["tag_name"].as_str().filter(|t| plain_tag(t))?)))
+        .max_by(|a, b| a.0.cmp(b.0))
+        .map(|(_, tag)| tag.to_string())
+}

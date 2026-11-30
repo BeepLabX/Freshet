@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::Local;
+use freshet_core::engine::Attempt;
 use freshet_core::list::{QueueEvent, Tally, UpdateList, run_queue};
 use freshet_core::model::{HistoryEntry, InstallUi, Preferences, Tone};
 use freshet_core::progress::UpdateProgress;
@@ -53,6 +54,8 @@ struct Run {
     progress: Arc<Mutex<UpdateProgress>>,
     started: Instant,
     done: usize,
+    /// Failures that showed the app needs administrator rights.
+    admin_needed: usize,
     _timer: slint::Timer,
 }
 
@@ -60,6 +63,7 @@ struct Run {
 struct Finish {
     summary: String,
     restart: usize,
+    admin_needed: usize,
     error: Option<String>,
 }
 
@@ -97,6 +101,8 @@ pub struct App {
     log: String,
     log_dirty: bool,
     dialog: Option<Action>,
+    /// What the dialog's third button does, when it has one.
+    dialog_extra: Option<Action>,
     review: Option<Vec<usize>>,
     /// Which history entries the search shows, in order.
     history_shown: Vec<usize>,
@@ -107,6 +113,8 @@ pub struct App {
     /// A newer Freshet the feed offers, once checked.
     offer: Option<Arc<Info>>,
     self_updating: bool,
+    /// The pre-release setting, read by the updater at every check.
+    prerelease: Arc<AtomicBool>,
     _update_timer: slint::Timer,
     notify_timer: slint::Timer,
     _log_timer: slint::Timer,
@@ -166,6 +174,7 @@ impl App {
             log: String::new(),
             log_dirty: false,
             dialog: None,
+            dialog_extra: None,
             review: None,
             history_shown: Vec::new(),
             notes_busy: false,
@@ -173,10 +182,12 @@ impl App {
             updater: None,
             offer: None,
             self_updating: false,
+            prerelease: Arc::new(AtomicBool::new(false)),
             _update_timer: slint::Timer::default(),
             notify_timer: slint::Timer::default(),
             _log_timer: log_timer,
         };
+        app.prerelease.store(app.prefs.prerelease_updates, Ordering::Relaxed);
         APP.with(|cell| *cell.borrow_mut() = Some(app));
         connect(ui);
         with_app(|a| {
@@ -208,9 +219,11 @@ impl App {
 
     /// Checks now and every six hours while the window is open.
     fn start_update_checks(&mut self) {
-        let lifetime = self.lifetime.clone();
+        let (lifetime, prerelease) = (self.lifetime.clone(), self.prerelease.clone());
         std::thread::spawn(move || {
-            let Some(updater) = Updater::new() else { return };
+            let Some(updater) = Updater::new(prerelease) else {
+                return;
+            };
             if !lifetime.load(Ordering::Relaxed) {
                 let updater = Arc::new(updater);
                 post(move |a| {
@@ -225,7 +238,9 @@ impl App {
     }
 
     fn check_for_update(&mut self) {
-        let Some(updater) = self.updater.clone().filter(|_| !self.self_updating) else { return };
+        let Some(updater) = self.updater.clone().filter(|_| !self.self_updating) else {
+            return;
+        };
         std::thread::spawn(move || {
             // A failed check stays quiet: the next one retries.
             if let Ok(found) = updater.check() {
@@ -246,7 +261,9 @@ impl App {
         if self.upgrading || self.self_updating {
             return;
         }
-        let (Some(updater), Some(info)) = (self.updater.clone(), self.offer.clone()) else { return };
+        let (Some(updater), Some(info)) = (self.updater.clone(), self.offer.clone()) else {
+            return;
+        };
         self.self_updating = true;
         self.ui.set_self_update_busy(true);
         let version = selfupdate::version(&info);
@@ -344,8 +361,16 @@ impl App {
         d.set_body(s(body));
         d.set_primary(s(primary));
         d.set_secondary(s(secondary));
+        d.set_extra(s(""));
         d.set_open(true);
         self.dialog = action;
+        self.dialog_extra = None;
+    }
+
+    /// Adds a third button, left of the others, to the dialog just shown.
+    fn add_dialog_extra(&mut self, extra: &str, extra_action: Action) {
+        self.ui.global::<Dialog>().set_extra(s(extra));
+        self.dialog_extra = Some(extra_action);
     }
 
     fn open(&mut self, target: &str) {
@@ -384,6 +409,7 @@ impl App {
                 Some("interactive") => 2,
                 _ => 0,
             },
+            admin: self.prefs.needs_admin(p),
             can_select: r.can_select(),
             icon: icon.map(|(img, _)| img.clone()).unwrap_or_default(),
             has_icon: icon.is_some(),
@@ -477,6 +503,7 @@ impl App {
         st.set_scan_on_launch(self.prefs.scan_on_launch);
         st.set_reduce_motion(self.prefs.reduce_motion);
         st.set_silent_install(self.prefs.silent_install);
+        st.set_prerelease_updates(self.prefs.prerelease_updates);
     }
 
     fn append_log(&mut self, text: &str) {
@@ -643,7 +670,9 @@ impl App {
             let (queue, backend, flag, finish) = (queue.clone(), self.backend.clone(), flag.clone(), finish.clone());
             std::thread::spawn(move || {
                 while !flag.load(Ordering::Relaxed) {
-                    let Some((i, p)) = queue.lock().unwrap().pop_front() else { break };
+                    let Some((i, p)) = queue.lock().unwrap().pop_front() else {
+                        break;
+                    };
                     if let Ok(estimate) = backend.estimate(&p, &flag) {
                         let id = p.id.clone();
                         post(move |a| a.size_done(batch, i, &id, estimate.bytes, estimate.note));
@@ -668,7 +697,9 @@ impl App {
         if batch != self.meta_gen {
             return;
         }
-        let Some(row) = self.list.rows.get_mut(i).filter(|r| r.package.id == id) else { return };
+        let Some(row) = self.list.rows.get_mut(i).filter(|r| r.package.id == id) else {
+            return;
+        };
         row.size = bytes.map_or(SizeState::Unavailable, SizeState::Known);
         row.size_note = note;
         self.meta_done += 1;
@@ -730,11 +761,25 @@ impl App {
     }
 
     /// The row menu: 0 hold, 1 hide, 2 skip this version, 3 change notes,
-    /// 4/5/6 installer window follows the setting / hidden / shown.
+    /// 4/5/6 installer window follows the setting / hidden / shown,
+    /// 7 install with administrator rights on or off.
     fn row_action(&mut self, row: i32, action: i32) {
-        let Some(i) = self.row_index(row).filter(|_| !self.busy) else { return };
+        let Some(i) = self.row_index(row).filter(|_| !self.busy) else {
+            return;
+        };
         if action == 3 {
             return self.change_notes(i);
+        }
+        if action == 7 {
+            let p = self.list.rows[i].package.clone();
+            let on = !self.prefs.needs_admin(&p);
+            self.set_admin(&p, on);
+            self.ui.set_status_text(s(if on {
+                format!("{}은(는) 다음 업데이트부터 관리자 권한으로 설치합니다. 시작할 때 Windows 권한 확인 창이 뜹니다.", p.name)
+            } else {
+                format!("{}은(는) 이제 일반 권한으로 설치합니다.", p.name)
+            }));
+            return self.render_list();
         }
         let storage = &self.storage;
         let mut save = |p: &Preferences| storage.save_preferences(p);
@@ -754,6 +799,14 @@ impl App {
             self.render_hidden();
         }
         self.render_list();
+    }
+
+    /// Remembers or forgets that `p` installs only with administrator rights.
+    fn set_admin(&mut self, p: &freshet_core::model::Package, on: bool) {
+        let previous = self.prefs.clone();
+        if self.prefs.set_needs_admin(p, on) && !self.save_prefs() {
+            self.prefs = previous;
+        }
     }
 
     fn select_failed(&mut self) {
@@ -785,8 +838,12 @@ impl App {
         let title = format!("{} {} 변경 내역", p.name, p.available);
         let output = match result {
             Ok(r) if r.exit_code == 0 => r.output,
-            Ok(r) => return self.show_dialog(&title, &format!("winget에서 정보를 받지 못했습니다 (0x{:08X}).\n\n{}", r.exit_code as u32, r.output.trim()), "닫기", "", None),
-            Err(e) => return self.show_dialog(&title, &format!("winget에서 정보를 받지 못했습니다.\n\n{e}"), "닫기", "", None),
+            Ok(r) => {
+                return self.show_dialog(&title, &format!("winget에서 정보를 받지 못했습니다 (0x{:08X}).\n\n{}", r.exit_code as u32, r.output.trim()), "닫기", "", None);
+            }
+            Err(e) => {
+                return self.show_dialog(&title, &format!("winget에서 정보를 받지 못했습니다.\n\n{e}"), "닫기", "", None);
+            }
         };
         let notes = freshet_core::notes::parse(&output);
         let mut body = if notes.raw {
@@ -862,13 +919,19 @@ impl App {
                     Some(InstallUi::Silent) => "설치 창 숨김 (이 앱 설정)",
                     _ => "",
                 };
-                ReviewRow { name: s(&p.name), change: s(format!("{}  →  {}", p.installed, p.available)), detail: s(format!("{}  ·  {}", p.id, p.source)), size_text: s(r.size_text()), mode_text: s(mode), running: false }
+                ReviewRow { name: s(&p.name), change: s(format!("{}  →  {}", p.installed, p.available)), detail: s(format!("{}  ·  {}", p.id, p.source)), size_text: s(r.size_text()), mode_text: s(mode), running: false, admin: self.prefs.needs_admin(p) }
             })
             .collect();
         let r = self.ui.global::<Review>();
         r.set_title(s(format!("{}개 앱을 업데이트합니다", selected.len())));
         r.set_rows(ModelRc::new(VecModel::from(rows)));
         r.set_summary(s(self.list.size_summary()));
+        let admin = selected.iter().filter(|&&i| self.prefs.needs_admin(&self.list.rows[i].package)).count();
+        r.set_admin_note(s(if admin == 0 {
+            String::new()
+        } else {
+            format!("관리자 권한으로 설치할 앱 {admin}개: 해당 앱 차례에 Windows 권한 확인 창이 뜹니다. ‘예’를 눌러야 설치되고, ‘아니요’를 누르면 그 앱만 취소로 기록합니다.")
+        }));
         r.set_running_note(s("실행 중인 앱을 확인하고 있습니다…"));
         r.set_agreed(false);
         r.set_open(true);
@@ -943,13 +1006,26 @@ impl App {
         self.last_run = Some(packages.iter().map(|p| p.id.clone()).collect());
         platform::clear_notification(self.ui.window());
         platform::taskbar_progress(self.ui.window(), Some((0, packages.len() as u64)));
-        self.run = Some(Run { queue, progress: progress.clone(), started: Instant::now(), done: 0, _timer: timer });
+        self.run = Some(Run { queue, progress: progress.clone(), started: Instant::now(), done: 0, admin_needed: 0, _timer: timer });
         self.render_list();
 
+        // A package whose latest attempt failed or was cancelled: this run is its retry.
+        let retries: std::collections::HashMap<String, String> = packages
+            .iter()
+            .filter_map(|p| {
+                let last = self.history.iter().filter(|h| h.id.eq_ignore_ascii_case(&p.id) && h.source.eq_ignore_ascii_case(&p.source)).max_by_key(|h| h.started)?;
+                matches!(last.outcome.as_str(), "failed" | "cancelled").then(|| (p.hold_key(), last.record_id.clone()))
+            })
+            .collect();
         let (storage, backend, stop, prefs) = (self.storage.clone(), self.backend.clone(), self.stop.clone(), self.prefs.clone());
         std::thread::spawn(move || {
             let current = std::cell::Cell::new(0usize);
-            let (tally, error) = run_queue(&storage, backend.commands(), &packages, &|p| prefs.install_ui(p), &stop, &|| backend.delay(), &mut |event| match event {
+            let attempt = |p: &freshet_core::model::Package| Attempt {
+                ui: prefs.install_ui(p),
+                elevated: prefs.needs_admin(p),
+                retry_of: retries.get(&p.hold_key()).cloned().unwrap_or_default(),
+            };
+            let (tally, error) = run_queue(&storage, backend.commands(), &packages, &attempt, &stop, &|| backend.delay(), &mut |event| match event {
                 QueueEvent::Next(k) => {
                     current.set(k);
                     *progress.lock().unwrap() = UpdateProgress::default();
@@ -1028,6 +1104,13 @@ impl App {
 
     fn queue_finished(&mut self, k: usize, h: HistoryEntry) {
         let Some(i) = self.queue_row(k) else { return };
+        if h.needed_admin() {
+            let p = self.list.rows[i].package.clone();
+            self.set_admin(&p, true);
+            if let Some(run) = self.run.as_mut() {
+                run.admin_needed += 1;
+            }
+        }
         self.list.rows[i].set_outcome(&h);
         self.list.rows[i].selected = false;
         self.history_changed(h);
@@ -1042,7 +1125,7 @@ impl App {
     }
 
     fn queue_done(&mut self, tally: Tally, error: Option<String>) {
-        self.run = None;
+        let admin_needed = self.run.take().map_or(0, |r| r.admin_needed);
         if let Some(e) = &error {
             self.scan_failed = true;
             self.append_log(&format!("\n{e}\n"));
@@ -1056,7 +1139,7 @@ impl App {
         u.set_run_detail(s(&summary));
         self.busy = false;
         // Closing stays blocked until the closing scan is back.
-        self.finish = Some(Finish { summary, restart: tally.restart, error });
+        self.finish = Some(Finish { summary, restart: tally.restart, admin_needed, error });
         self.scan(false);
     }
 
@@ -1066,12 +1149,19 @@ impl App {
         u.set_run_dismissable(true);
         u.set_run_stage(s(if self.scan_failed { "목록 새로고침 실패 · 새로고침으로 다시 확인하세요" } else { "목록 자동 새로고침 완료" }));
         let detail = f.error.clone().unwrap_or_else(|| {
-            f.summary.clone()
+            let mut d = f.summary.clone()
                 + if f.restart > 0 {
                     "\n앱 재시작이 필요한 항목은 목록에 남습니다. 해당 앱을 완전히 종료하고 다시 연 뒤 새로고침하세요."
                 } else {
                     "\n상세 결과와 원본 로그는 업데이트 이력에서 확인할 수 있습니다."
-                }
+                };
+            if f.admin_needed > 0 {
+                d.push_str(&format!(
+                    "\n관리자 권한이 필요한 앱 {}개는 기억해 두었습니다. ‘실패한 앱 다시 선택’ 후 업데이트하면 그 앱만 관리자 권한으로 설치합니다.",
+                    f.admin_needed
+                ));
+            }
+            d
         });
         u.set_run_detail(s(detail));
         platform::taskbar_progress(self.ui.window(), None);
@@ -1106,10 +1196,19 @@ impl App {
             0 => self.prefs.scan_on_launch = value,
             1 => self.prefs.reduce_motion = value,
             2 => self.prefs.silent_install = value,
+            3 => self.prefs.prerelease_updates = value,
             _ => return,
         }
         if !self.save_prefs() {
             self.prefs = previous;
+        }
+        if kind == 3 && self.prerelease.swap(self.prefs.prerelease_updates, Ordering::Relaxed) != self.prefs.prerelease_updates {
+            // An offer from the other channel no longer applies; look again now.
+            if !self.self_updating {
+                self.offer = None;
+                self.ui.set_self_update_version(s(""));
+            }
+            self.check_for_update();
         }
         self.apply_motion();
         self.render_settings();
@@ -1127,15 +1226,24 @@ impl App {
     }
 
     fn history_detail(&mut self, index: i32) {
-        let Some(h) = usize::try_from(index).ok().and_then(|i| self.history_shown.get(i)).and_then(|&i| self.history.get(i)).cloned() else { return };
+        let Some(h) = usize::try_from(index).ok().and_then(|i| self.history_shown.get(i)).and_then(|&i| self.history.get(i)).cloned() else {
+            return;
+        };
         let local = |t: chrono::DateTime<chrono::FixedOffset>| t.with_timezone(&Local).format("%Y-%m-%d %H:%M:%S").to_string();
         let code = h.exit_code.map_or("없음".to_string(), |c| format!("0x{:08X}", c as u32));
         let lead = h.failure().map_or(String::new(), |r| {
             let why = if r.short.is_empty() { "확인되지 않음".to_string() } else { r.short.to_string() };
             format!("실패 이유: {why}\n다음 할 일: {}\n\n", r.next)
         });
+        let mut notes = String::new();
+        if h.elevated {
+            notes.push_str("권한: 관리자 권한으로 실행\n");
+        }
+        if let Some(first) = (!h.retry_of.is_empty()).then(|| self.history.iter().find(|x| x.record_id == h.retry_of)).flatten() {
+            notes.push_str(&format!("다시 시도한 기록: {} · {}\n", first.when(), first.outcome_line()));
+        }
         let body = format!(
-            "{lead}{}\n{}  ·  {}\n\n시작: {}\n종료: {}\n이전: {}\n목표: {}\n확인: {}\n결과: {}\n종료 코드: {code}\n\n{}",
+            "{lead}{}\n{}  ·  {}\n\n시작: {}\n종료: {}\n이전: {}\n목표: {}\n확인: {}\n결과: {}\n종료 코드: {code}\n{notes}\n{}",
             h.name,
             h.id,
             h.source,
@@ -1149,11 +1257,39 @@ impl App {
         );
         let log = h.log_file.clone();
         let action: Option<Action> = (!log.is_empty() && std::path::Path::new(&log).is_file()).then(|| Box::new(move |a: &mut App| a.open(&log)) as Action);
-        if action.is_some() {
-            self.show_dialog("업데이트 상세", &body, "원본 로그 열기", "닫기", action);
-        } else {
-            self.show_dialog("업데이트 상세", &body, "닫기", "", None);
+        let (primary, secondary) = if action.is_some() { ("원본 로그 열기", "닫기") } else { ("닫기", "") };
+        // A failed or cancelled update of an app still in the list can be retried elevated from here.
+        let retry = matches!(h.outcome.as_str(), "failed" | "cancelled") && !self.busy && !self.scan_failed && self.list_row(&h.id, &h.source).is_some();
+        let (id, source) = (h.id.clone(), h.source.clone());
+        self.show_dialog("업데이트 상세", &body, primary, secondary, action);
+        if retry {
+            self.add_dialog_extra("관리자 권한으로 다시 시도", Box::new(move |a: &mut App| a.retry_as_admin(&id, &source)));
         }
+    }
+
+    /// The selectable list row for a package, if it is still offered.
+    fn list_row(&self, id: &str, source: &str) -> Option<usize> {
+        self.list.rows.iter().position(|r| r.package.id.eq_ignore_ascii_case(id) && r.package.source.eq_ignore_ascii_case(source) && r.can_select())
+    }
+
+    /// Selects only this app, remembers it as needing administrator rights and opens the review.
+    fn retry_as_admin(&mut self, id: &str, source: &str) {
+        if self.busy {
+            return;
+        }
+        let Some(i) = self.list_row(id, source) else {
+            return;
+        };
+        let p = self.list.rows[i].package.clone();
+        self.set_admin(&p, true);
+        for r in &mut self.list.rows {
+            r.selected = false;
+        }
+        self.list.rows[i].selected = true;
+        self.ui.global::<Updates>().set_query(s(""));
+        self.ui.set_page(0);
+        self.render_list();
+        self.review();
     }
 
     fn export_name(&self) -> String {
@@ -1169,7 +1305,16 @@ impl App {
 
     fn dialog_done(&mut self, ok: bool) {
         self.ui.global::<Dialog>().set_open(false);
+        self.dialog_extra = None;
         if let Some(action) = self.dialog.take().filter(|_| ok) {
+            action(self);
+        }
+    }
+
+    fn dialog_extra(&mut self) {
+        self.ui.global::<Dialog>().set_open(false);
+        self.dialog = None;
+        if let Some(action) = self.dialog_extra.take() {
             action(self);
         }
     }
@@ -1236,7 +1381,9 @@ fn connect(ui: &AppWindow) {
     let weak = ui.as_weak();
     h.on_export_csv(move || {
         // The save dialog runs its own message loop, so it is shown outside the controller.
-        let (Some(ui), Some(name)) = (weak.upgrade(), with_app(|a| a.export_name())) else { return };
+        let (Some(ui), Some(name)) = (weak.upgrade(), with_app(|a| a.export_name())) else {
+            return;
+        };
         if let Some(path) = platform::save_file_dialog(ui.window(), &name) {
             with_app(|a| a.export(path));
         }
@@ -1272,6 +1419,9 @@ fn connect(ui: &AppWindow) {
 
     ui.global::<Dialog>().on_done(|ok| {
         with_app(|a| a.dialog_done(ok));
+    });
+    ui.global::<Dialog>().on_extra_clicked(|| {
+        with_app(|a| a.dialog_extra());
     });
     ui.global::<Review>().on_done(|ok| {
         with_app(|a| a.review_done(ok));

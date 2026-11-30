@@ -5,8 +5,8 @@
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::engine::{self, Commands, Hooks};
-use crate::model::{HiddenPackage, HistoryEntry, InstallChoice, InstallUi, Package, Preferences, SkippedVersion, Tone};
+use crate::engine::{self, Attempt, Commands, Hooks};
+use crate::model::{HiddenPackage, HistoryEntry, InstallChoice, Package, Preferences, SkippedVersion, Tone};
 use crate::sizes::{self, SizeState};
 use crate::storage::Storage;
 use crate::table::same_name;
@@ -45,7 +45,7 @@ impl Row {
     }
 
     pub fn set_outcome(&mut self, h: &HistoryEntry) {
-        self.set_status(h.outcome_text(), h.tone());
+        self.set_status(&h.outcome_line(), h.tone());
     }
 
     fn set_held(&mut self, held: bool) {
@@ -298,6 +298,7 @@ pub struct Tally {
     pub restart: usize,
     pub needs_check: usize,
     pub failed: usize,
+    pub cancelled: usize,
 }
 
 impl Tally {
@@ -307,12 +308,16 @@ impl Tally {
             "success" => self.succeeded += 1,
             "failed" => self.failed += 1,
             "app-restart" => self.restart += 1,
+            "cancelled" => self.cancelled += 1,
             _ => self.needs_check += 1,
         }
     }
 
     pub fn summary(&self) -> String {
         let mut s = format!("완료 {}개 · 앱 재시작 필요 {}개 · 적용 확인 필요 {}개 · 실패 {}개", self.succeeded, self.restart, self.needs_check, self.failed);
+        if self.cancelled > 0 {
+            s.push_str(&format!(" · 취소 {}개", self.cancelled));
+        }
         if self.done < self.total {
             s.push_str(&format!(" · 미실행 {}개", self.total - self.done));
         }
@@ -332,7 +337,7 @@ pub enum QueueEvent<'a> {
 /// Runs the queue one package at a time. `stop` ends it after the current
 /// package; an installer that has started is never interrupted. An error
 /// writing history stops the queue and is returned with the tally.
-pub fn run_queue(storage: &Storage, commands: &dyn Commands, queue: &[Package], ui: &dyn Fn(&Package) -> InstallUi, stop: &AtomicBool, delay: &dyn Fn(), events: &mut dyn FnMut(QueueEvent)) -> (Tally, Option<String>) {
+pub fn run_queue(storage: &Storage, commands: &dyn Commands, queue: &[Package], attempt: &dyn Fn(&Package) -> Attempt, stop: &AtomicBool, delay: &dyn Fn(), events: &mut dyn FnMut(QueueEvent)) -> (Tally, Option<String>) {
     let mut tally = Tally { total: queue.len(), ..Default::default() };
     for (i, p) in queue.iter().enumerate() {
         if stop.load(Ordering::Relaxed) {
@@ -340,7 +345,7 @@ pub fn run_queue(storage: &Storage, commands: &dyn Commands, queue: &[Package], 
         }
         events(QueueEvent::Next(i));
         let events = std::cell::RefCell::new(&mut *events);
-        let result = engine::execute(storage, commands, p, ui(p), Hooks {
+        let result = engine::execute(storage, commands, p, &attempt(p), Hooks {
             started: &mut |h| (events.borrow_mut())(QueueEvent::Started(h)),
             progress: &mut |t| (events.borrow_mut())(QueueEvent::Progress(t)),
             verifying: &mut || (events.borrow_mut())(QueueEvent::Verifying),
@@ -351,7 +356,9 @@ pub fn run_queue(storage: &Storage, commands: &dyn Commands, queue: &[Package], 
                 tally.record(&entry.outcome);
                 (events.borrow_mut())(QueueEvent::Finished(i, &entry));
             }
-            Err(e) => return (tally, Some(format!("기록 저장 또는 실행 오류로 대기열을 중지했습니다: {e}"))),
+            Err(e) => {
+                return (tally, Some(format!("기록 저장 또는 실행 오류로 대기열을 중지했습니다: {e}")));
+            }
         }
     }
     (tally, None)

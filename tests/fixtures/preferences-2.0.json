@@ -24,5 +24,9 @@
       "Key": "winget/Adobe.Acrobat.Reader.64-bit",
       "Mode": "interactive"
     }
+  ],
+  "PrereleaseUpdates": true,
+  "AdminPackages": [
+    "winget/Microsoft.WSL"
   ]
 }

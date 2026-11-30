@@ -8,6 +8,7 @@ on:
       - 'src/freshet-app/src/main.rs'
       - 'src/freshet-core/src/feed.rs'
       - 'src/freshet-core/src/storage.rs'
+      - 'src/freshet-core/src/process.rs'
       - 'tools/feed-sign/**'
       - 'scripts/selfupdate-e2e.ps1'
       - '.github/workflows/selfupdate.yml'
@@ -67,3 +68,13 @@ jobs:
         run: |
           $env:FRESHET_UPDATE_PUBKEY = $env:TEST_PUBLIC
           ./scripts/selfupdate-e2e.ps1 -Exe target/ci/Freshet.exe -Secret $env:TEST_SECRET -OtherSecret $env:OTHER_SECRET
+      - name: Pre-release setting finds a signed feed in the real release list
+        shell: pwsh
+        run: |
+          # Built with the test key, so take the release key from the repository for this check.
+          $key = (Get-Content release/update-key.pub -Raw).Trim()
+          $log = "$env:RUNNER_TEMP/feed-check.txt"
+          cmd /c "target\ci\Freshet.exe --feed-check $key --prerelease > `"$log`" 2>&1"
+          $code = $LASTEXITCODE
+          Get-Content $log
+          if ($code -ne 0) { throw "feed-check exited $code" }
