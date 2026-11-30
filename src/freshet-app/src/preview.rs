@@ -107,7 +107,9 @@ impl Backend for Preview {
         }
         let done = self.installed.lock().unwrap();
         let packages = self.packages.iter().filter(|p| !done.contains(&p.id)).cloned().collect();
-        Ok((Scan { packages, skipped: 0, had_table: true }, CommandResult { exit_code: 0, output: String::new(), error: String::new() }))
+        // Sample apps installed for all users, so the review shows the administrator note.
+        let machine_wide = Some(self.packages.iter().filter(|p| matches!(p.id.as_str(), "Google.Chrome" | "7zip.7zip")).map(Package::hold_key).collect());
+        Ok((Scan { packages, skipped: 0, had_table: true, machine_wide }, CommandResult { exit_code: 0, output: String::new(), error: String::new() }))
     }
 
     fn commands(&self) -> &dyn Commands {

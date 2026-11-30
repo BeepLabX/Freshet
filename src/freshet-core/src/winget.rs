@@ -61,6 +61,31 @@ pub fn scan_arguments(accept_source: bool) -> Vec<String> {
     args
 }
 
+/// The updatable apps installed for all users (HKLM or a machine-wide MSI).
+/// Works without administrator rights.
+pub fn machine_scope_arguments(accept_source: bool) -> Vec<String> {
+    let mut args: Vec<String> = ["list", "--upgrade-available", "--scope", "machine", "--disable-interactivity"].iter().map(|s| s.to_string()).collect();
+    if accept_source {
+        args.push("--accept-source-agreements".into());
+    }
+    args
+}
+
+/// `source/id` keys from `winget list --upgrade-available --scope machine`, or
+/// `None` when the output can't be trusted. An empty answer is `Some(vec![])`.
+pub fn interpret_machine_scope(result: &CommandResult) -> Option<Vec<String>> {
+    if result.exit_code != 0 {
+        return None;
+    }
+    let parsed = table::upgrades(&result.output);
+    if !parsed.had_table && !KNOWN_EMPTY.is_match(&result.output) && !NOTHING_INSTALLED.is_match(&result.output) {
+        return None;
+    }
+    Some(parsed.packages.iter().map(Package::hold_key).collect())
+}
+
+static NOTHING_INSTALLED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)No installed package found|일치하는 설치된 패키지를 찾을 수 없").unwrap());
+
 pub fn list_arguments(p: &Package) -> Vec<String> {
     ["list", "--id", &p.id, "--exact", "--source", &p.source, "--disable-interactivity"].iter().map(|s| s.to_string()).collect()
 }
@@ -78,6 +103,9 @@ pub struct Scan {
     pub packages: Vec<Package>,
     pub skipped: usize,
     pub had_table: bool,
+    /// `source/id` of the listed apps installed for all users, or `None`
+    /// when that could not be read.
+    pub machine_wide: Option<Vec<String>>,
 }
 
 #[derive(Debug)]
@@ -98,7 +126,7 @@ pub fn interpret_scan(result: &CommandResult) -> Result<Scan, ScanFailed> {
     if (result.exit_code != 0 || !parsed.had_table) && !known_empty {
         return Err(ScanFailed(result.exit_code));
     }
-    Ok(Scan { packages: parsed.packages, skipped: parsed.skipped, had_table: parsed.had_table })
+    Ok(Scan { packages: parsed.packages, skipped: parsed.skipped, had_table: parsed.had_table, machine_wide: None })
 }
 
 /// The installed version from `winget list --id X --exact`, or "" when not shown.

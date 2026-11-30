@@ -529,7 +529,7 @@ impl App {
                 Some("interactive") => 2,
                 _ => 0,
             },
-            admin: self.prefs.needs_admin(p),
+            admin: self.prefs.runs_elevated(p, r.machine_wide),
             can_select: r.can_select(),
             icon: icon.map(|(img, _)| img.clone()).unwrap_or_default(),
             has_icon: icon.is_some(),
@@ -701,6 +701,9 @@ impl App {
                 // A newer version than the one skipped shows again.
                 let pruned = self.prefs.prune_skips(&scan.packages);
                 self.list = UpdateList::from_scan(scan.packages, &self.prefs, &self.history);
+                if let Some(keys) = &scan.machine_wide {
+                    self.list.mark_machine_wide(keys);
+                }
                 self.icons = vec![None; self.list.rows.len()];
                 self.scanned = true;
                 if self.options.preview && self.run.is_none() && self.finish.is_none() {
@@ -902,10 +905,13 @@ impl App {
         }
         if action == 7 {
             let p = self.list.rows[i].package.clone();
-            let on = !self.prefs.needs_admin(&p);
-            self.set_admin(&p, on);
+            let machine_wide = self.list.rows[i].machine_wide;
+            let on = !self.prefs.runs_elevated(&p, machine_wide);
+            self.set_admin(&p, machine_wide, on);
             self.ui.set_status_text(s(if on {
                 format!("{}은(는) 다음 업데이트부터 관리자 권한으로 설치합니다. 시작할 때 Windows 권한 확인 창이 뜹니다.", p.name)
+            } else if machine_wide {
+                format!("{}은(는) 이제 일반 권한으로 설치합니다. 모든 사용자용으로 설치된 앱이라 실패할 수 있습니다.", p.name)
             } else {
                 format!("{}은(는) 이제 일반 권한으로 설치합니다.", p.name)
             }));
@@ -931,10 +937,10 @@ impl App {
         self.render_list();
     }
 
-    /// Remembers or forgets that `p` installs only with administrator rights.
-    fn set_admin(&mut self, p: &freshet_core::model::Package, on: bool) {
+    /// Turns administrator rights on or off for `p` and saves the choice.
+    fn set_admin(&mut self, p: &freshet_core::model::Package, machine_wide: bool, on: bool) {
         let previous = self.prefs.clone();
-        if self.prefs.set_needs_admin(p, on) && !self.save_prefs() {
+        if self.prefs.set_elevated(p, machine_wide, on) && !self.save_prefs() {
             self.prefs = previous;
         }
     }
@@ -1049,18 +1055,21 @@ impl App {
                     Some(InstallUi::Silent) => "설치 창 숨김 (이 앱 설정)",
                     _ => "",
                 };
-                ReviewRow { name: s(&p.name), change: s(format!("{}  →  {}", p.installed, p.available)), detail: s(format!("{}  ·  {}", p.id, p.source)), size_text: s(r.size_text()), mode_text: s(mode), running: false, admin: self.prefs.needs_admin(p) }
+                ReviewRow { name: s(&p.name), change: s(format!("{}  →  {}", p.installed, p.available)), detail: s(format!("{}  ·  {}", p.id, p.source)), size_text: s(r.size_text()), mode_text: s(mode), running: false, admin: self.prefs.runs_elevated(p, r.machine_wide) }
             })
             .collect();
         let r = self.ui.global::<Review>();
         r.set_title(s(format!("{}개 앱을 업데이트합니다", selected.len())));
         r.set_rows(ModelRc::new(VecModel::from(rows)));
         r.set_summary(s(self.list.size_summary()));
-        let admin = selected.iter().filter(|&&i| self.prefs.needs_admin(&self.list.rows[i].package)).count();
+        let elevated: Vec<&freshet_core::list::Row> = selected.iter().map(|&i| &self.list.rows[i]).filter(|r| self.prefs.runs_elevated(&r.package, r.machine_wide)).collect();
+        let admin = elevated.len();
+        let machine = elevated.iter().filter(|r| r.machine_wide).count();
+        let why = if machine > 0 { format!(" (모든 사용자용으로 설치된 앱 {machine}개 포함)") } else { String::new() };
         r.set_admin_note(s(if admin == 0 {
             String::new()
         } else {
-            format!("관리자 권한으로 설치할 앱 {admin}개: 해당 앱 차례에 Windows 권한 확인 창이 뜹니다. ‘예’를 눌러야 설치되고, ‘아니요’를 누르면 그 앱만 취소로 기록합니다.")
+            format!("관리자 권한으로 설치할 앱 {admin}개{why}: 해당 앱 차례에 Windows 권한 확인 창이 뜹니다. ‘예’를 눌러야 설치되고, ‘아니요’를 누르면 그 앱만 취소로 기록합니다.")
         }));
         r.set_running_note(s("실행 중인 앱을 확인하고 있습니다…"));
         r.set_agreed(false);
@@ -1136,6 +1145,12 @@ impl App {
         self.last_run = Some(packages.iter().map(|p| p.id.clone()).collect());
         platform::clear_notification(self.ui.window());
         platform::taskbar_progress(self.ui.window(), Some((0, packages.len() as u64)));
+        let elevated: std::collections::HashSet<String> = queue
+            .iter()
+            .map(|&i| &self.list.rows[i])
+            .filter(|r| self.prefs.runs_elevated(&r.package, r.machine_wide))
+            .map(|r| r.package.hold_key())
+            .collect();
         self.run = Some(Run { queue, progress: progress.clone(), started: Instant::now(), done: 0, admin_needed: 0, current: None, updated: Vec::new(), _timer: timer });
         self.render_list();
 
@@ -1152,7 +1167,7 @@ impl App {
             let current = std::cell::Cell::new(0usize);
             let attempt = |p: &freshet_core::model::Package| Attempt {
                 ui: prefs.install_ui(p),
-                elevated: prefs.needs_admin(p),
+                elevated: elevated.contains(&p.hold_key()),
                 retry_of: retries.get(&p.hold_key()).cloned().unwrap_or_default(),
             };
             let (tally, error) = run_queue(&storage, backend.commands(), &packages, &attempt, &stop, &|| backend.delay(), &mut |event| match event {
@@ -1237,7 +1252,8 @@ impl App {
         let Some(i) = self.queue_row(k) else { return };
         if h.needed_admin() {
             let p = self.list.rows[i].package.clone();
-            self.set_admin(&p, true);
+            let machine_wide = self.list.rows[i].machine_wide;
+            self.set_admin(&p, machine_wide, true);
             if let Some(run) = self.run.as_mut() {
                 run.admin_needed += 1;
             }
@@ -1432,7 +1448,8 @@ impl App {
             return;
         };
         let p = self.list.rows[i].package.clone();
-        self.set_admin(&p, true);
+        let machine_wide = self.list.rows[i].machine_wide;
+        self.set_admin(&p, machine_wide, true);
         for r in &mut self.list.rows {
             r.selected = false;
         }
