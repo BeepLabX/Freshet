@@ -1,5 +1,7 @@
 //! Plain-language reasons for a failed update, from winget's exit code.
-//! Codes and meanings: winget-cli doc/windows/package-manager/winget/returnCodes.md.
+//! Codes and meanings: winget-cli doc/windows/package-manager/winget/returnCodes.md;
+//! MSIX (0x80073Dxx/0x80073Cxx) and Windows Installer (16xx) codes as winget passes
+//! an installer's own code through.
 
 /// Why it failed, in a few words, and what to do next.
 pub struct Reason {
@@ -13,6 +15,18 @@ const CHECK_NETWORK: &str = "인터넷 연결을 확인한 뒤 다시 시도하�
 const REFRESH: &str = "새로고침해서 지금 설치된 버전을 확인하세요.";
 const BY_HAND: &str = "앱 제작사의 안내에 따라 직접 업데이트하세요.";
 const READ_LOG: &str = "원본 로그에서 설치 프로그램이 남긴 내용을 확인한 뒤 다시 시도하세요.";
+const AS_ADMIN: &str = "다음에 이 앱을 업데이트하면 관리자 권한으로 설치합니다. 이력 상세의 ‘관리자 권한으로 다시 시도’로 바로 다시 할 수도 있습니다.";
+
+/// winget's "command requires administrator privileges".
+const REQUIRES_ADMIN: u32 = 0x8A150019;
+/// ERROR_PACKAGED_SERVICE_REQUIRES_ADMIN_PRIVILEGES: an MSIX package with a
+/// system service (WSL, for one) installs only from an elevated process.
+const PACKAGE_REQUIRES_ADMIN: u32 = 0x80073D28;
+
+/// The update can only install with administrator rights, so the next try runs elevated.
+pub fn needs_admin(code: i32) -> bool {
+    matches!(code as u32, REQUIRES_ADMIN | PACKAGE_REQUIRES_ADMIN)
+}
 
 /// A reason for winget's exit code, or `None` when the code isn't one of the known failures.
 pub fn exit_code(code: i32) -> Option<Reason> {
@@ -40,7 +54,17 @@ pub fn exit_code(code: i32) -> Option<Reason> {
         0x8A15008E => ("설치 방식이 바뀜", BY_HAND),
         0x8A150010 => ("맞는 설치 파일 없음", "이 PC에 맞는 설치 파일이 아직 없습니다. 나중에 다시 확인하세요."),
         0x8A150068 => ("버전 고정됨", "winget에서 이 앱의 버전 고정(pin)을 풀어야 업데이트됩니다."),
-        0x8A150019 => ("관리자 권한 필요", "관리자 권한이 있어야 설치되는 업데이트입니다."),
+        REQUIRES_ADMIN | PACKAGE_REQUIRES_ADMIN => ("관리자 권한 필요", AS_ADMIN),
+        0x80070005 => ("접근 거부", "관리자 권한으로 다시 시도하거나, 백신 프로그램이 설치를 막았는지 확인하세요."),
+        0x80073D02 => ("앱이 실행 중", CLOSE_APP),
+        0x80073CF3 => ("필요한 구성 요소 없음", READ_LOG),
+        0x80073CFB => ("같은 버전이 이미 있음", REFRESH),
+        0x80073D06 => ("더 높은 버전이 설치됨", REFRESH),
+        0x80070070 => ("저장 공간 부족", "디스크 공간을 비운 뒤 다시 시도하세요."),
+        1602 => ("설치 취소됨", "설치 창에서 취소되었습니다. 원하면 다시 시도하세요."),
+        1618 => ("다른 설치가 진행 중", "다른 설치가 끝난 뒤 다시 시도하세요."),
+        1638 => ("다른 버전이 설치됨", REFRESH),
+        1603 | 0x80073CF9 => ("설치 프로그램 오류", READ_LOG),
         0x8A15006D => ("서비스 사용 중", RETRY_LATER),
         0x8A15001E => ("Store 설치 실패", "Microsoft Store 앱에서 직접 업데이트해 보세요."),
         0x8A150108 => ("설치 중 오류", "앱 제작사의 지원 안내를 확인하세요."),

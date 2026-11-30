@@ -25,6 +25,8 @@ export struct UpdateRow {
     aside: bool,
     // 0 follows the setting, 1 hidden installer, 2 installer window shown.
     install-mode: int,
+    // Installs with administrator rights.
+    admin: bool,
     can-select: bool,
     icon: image,
     has-icon: bool,
@@ -55,6 +57,7 @@ export struct ReviewRow {
     size-text: string,
     mode-text: string,
     running: bool,
+    admin: bool,
 }
 
 global Status {
@@ -126,6 +129,8 @@ component PackageRow inherits Rectangle {
                 MenuItem { text: (pkg.install-mode == 0 ? "● " : "○ ") + "설정 따름"; clicked => { menu.close(); root.action(4); } }
                 MenuItem { text: (pkg.install-mode == 1 ? "● " : "○ ") + "이 앱은 숨김"; clicked => { menu.close(); root.action(5); } }
                 MenuItem { text: (pkg.install-mode == 2 ? "● " : "○ ") + "이 앱은 표시"; clicked => { menu.close(); root.action(6); } }
+                Rectangle { height: 1px; background: Theme.border; }
+                MenuItem { text: (pkg.admin ? "☑ " : "☐ ") + "관리자 권한으로 설치"; clicked => { menu.close(); root.action(7); } }
             }
         }
     }
@@ -492,8 +497,9 @@ export global Settings {
     in property <bool> scan-on-launch;
     in property <bool> reduce-motion;
     in property <bool> silent-install;
+    in property <bool> prerelease-updates;
     in property <string> storage-path;
-    // 0 scan on launch, 1 reduce motion, 2 silent install
+    // 0 scan on launch, 1 reduce motion, 2 silent install, 3 pre-release updates
     callback changed(int, bool);
     callback source-agreement();
     callback open-data();
@@ -528,6 +534,11 @@ component SettingsPage inherits ScrollView {
             Text { text: "단축키: F5 새로고침 · Ctrl+F 검색 · Ctrl+A 표시된 앱 전체 선택"; color: Theme.muted; wrap: word-wrap; }
         }
         SettingsCard {
+            title: "Freshet 업데이트";
+            CheckRow { text: "사전 릴리스도 업데이트 받기"; checked: Settings.prerelease-updates; toggled => { Settings.changed(3, !Settings.prerelease-updates); } }
+            Text { text: "켜면 정식 출시 전 시험판도 받습니다. 시험판은 문제가 있을 수 있습니다. 끄면 그다음 정식 버전부터 받고, 이미 설치한 버전을 낮추지는 않습니다."; color: Theme.muted; wrap: word-wrap; }
+        }
+        SettingsCard {
             title: "이력과 로그";
             Text { text: Settings.storage-path; color: Theme.muted; wrap: word-wrap; }
             HorizontalLayout {
@@ -557,7 +568,10 @@ export global Dialog {
     in property <string> body;
     in property <string> primary: "확인";
     in property <string> secondary;
+    // A third action, left of the others; empty for none.
+    in property <string> extra;
     callback done(bool);
+    callback extra-clicked();
 }
 
 export global Review {
@@ -566,6 +580,7 @@ export global Review {
     in property <[ReviewRow]> rows;
     in property <string> summary;
     in property <string> running-note;
+    in property <string> admin-note;
     in-out property <bool> agreed;
     callback done(bool);
 }
@@ -590,6 +605,7 @@ component DialogBox inherits Rectangle {
         }
         HorizontalLayout {
             alignment: end; spacing: 8px;
+            if Dialog.extra != "": Button { text: Dialog.extra; clicked => { Dialog.extra-clicked(); } }
             if Dialog.secondary != "": Button { text: Dialog.secondary; clicked => { Dialog.done(false); } }
             Button { primary: true; text: Dialog.primary; clicked => { Dialog.done(true); } }
         }
@@ -608,19 +624,21 @@ component ReviewBox inherits Rectangle {
             ListView {
                 for r in Review.rows: VerticalLayout {
                     padding-left: 14px; padding-right: 14px; padding-top: 12px; spacing: 3px;
-                    accessible-role: list-item; accessible-label: r.name + ", " + r.change + ", " + r.size-text + (r.running ? ", 실행 중" : "") + (r.mode-text != "" ? ", " + r.mode-text : "");
+                    accessible-role: list-item; accessible-label: r.name + ", " + r.change + ", " + r.size-text + (r.running ? ", 실행 중" : "") + (r.mode-text != "" ? ", " + r.mode-text : "") + (r.admin ? ", 관리자 권한으로 설치" : "");
                     Text { text: r.name; font-weight: 600; color: Theme.text; wrap: word-wrap; }
                     Text { text: r.change; color: Theme.muted; wrap: word-wrap; }
                     Text { text: r.detail; color: Theme.muted; wrap: word-wrap; }
                     Text { text: r.size-text; color: Theme.accent-text; }
                     if r.running: Text { text: "실행 중 · 업데이트하면 종료될 수 있습니다"; color: Theme.warning; font-size: 12px; wrap: word-wrap; }
                     if r.mode-text != "": Text { text: r.mode-text; color: Theme.muted; font-size: 12px; }
+                    if r.admin: Text { text: "관리자 권한으로 설치 · 시작할 때 Windows 권한 확인 창이 뜹니다"; color: Theme.warning; font-size: 12px; wrap: word-wrap; }
                 }
             }
         }
         Text { text: Review.summary; font-weight: 600; color: Theme.accent-text; wrap: word-wrap; }
         Text { text: "설치 파일의 예상 용량입니다. 추가 다운로드·의존 패키지는 별도이며 실제 전송량은 달라질 수 있습니다."; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
         Text { text: Review.running-note; color: Theme.text; wrap: word-wrap; }
+        if Review.admin-note != "": Text { text: Review.admin-note; color: Theme.text; wrap: word-wrap; }
         CheckRow { text: "선택한 패키지와 winget 원본의 사용 조건에 동의합니다."; checked: Review.agreed; toggled => { Review.agreed = !Review.agreed; } }
         HorizontalLayout {
             alignment: end; spacing: 8px;

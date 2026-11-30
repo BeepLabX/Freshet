@@ -50,12 +50,21 @@ fn apply_look(ui: &AppWindow, theme_arg: Option<&str>) -> bool {
 fn main() {
     selfupdate::startup();
     let args: Vec<String> = std::env::args().collect();
+    // The elevated copy that updates one package for a "run as administrator"
+    // attempt: no window, no settings, only that one checked winget command.
+    if args.get(1).is_some_and(|a| a == freshet_core::process::elevated::SWITCH) {
+        std::process::exit(freshet_core::process::elevated::main(&args[2..]));
+    }
     // `--preview` shows the real window over sample data in a throwaway folder;
     // it never runs winget.
     let preview = args.iter().any(|a| a == "--preview");
     #[cfg(feature = "verify")]
     if args.iter().any(|a| a == "--update-test") {
         std::process::exit(update_test());
+    }
+    #[cfg(all(feature = "verify", feature = "net"))]
+    if let Some(key) = arg_value(&args, "--feed-check") {
+        std::process::exit(selfupdate::feed_check(args.iter().any(|a| a == "--prerelease"), &key));
     }
 
     let _instance = if preview {
@@ -96,6 +105,7 @@ fn main() {
         if let Some(ui) = weak.upgrade() {
             let t = ui.global::<Theme>();
             platform::style_title_bar(ui.window(), t.get_bg(), t.get_text(), t.get_dark());
+            freshet_core::process::elevated::OWNER_WINDOW.store(platform::window_handle(ui.window()), std::sync::atomic::Ordering::Relaxed);
         }
         app::App::started();
     });
@@ -151,7 +161,8 @@ fn snapshot(ui: &AppWindow, path: &str) -> Result<(), Box<dyn std::error::Error>
 /// each step and applies the update the feed offers.
 #[cfg(feature = "verify")]
 fn update_test() -> i32 {
-    let Some(updater) = selfupdate::Updater::new() else {
+    let prerelease = std::env::var("FRESHET_UPDATE_PRERELEASE").is_ok_and(|v| v == "1");
+    let Some(updater) = selfupdate::Updater::new(Arc::new(std::sync::atomic::AtomicBool::new(prerelease))) else {
         println!("update-test: not installed or no release key");
         return 3;
     };

@@ -110,6 +110,13 @@ pub struct HistoryEntry {
     pub log_file: String,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub detail: String,
+    // 2.0 additions, written only when set.
+    /// Ran with administrator rights.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub elevated: bool,
+    /// The failed or cancelled attempt this one retries.
+    #[serde(default, deserialize_with = "null_as_empty", skip_serializing_if = "String::is_empty")]
+    pub retry_of: String,
 }
 
 /// 1.x can write null strings; read them as empty.
@@ -142,6 +149,8 @@ impl Default for HistoryEntry {
             exit_code: None,
             log_file: String::new(),
             detail: String::new(),
+            elevated: false,
+            retry_of: String::new(),
         }
     }
 }
@@ -168,6 +177,7 @@ impl HistoryEntry {
             "reboot" => "다시 시작 필요",
             "failed" => "실패",
             "interrupted" => "중단 · 확인 필요",
+            "cancelled" => "취소됨",
             _ => "실행 중",
         }
     }
@@ -185,10 +195,19 @@ impl HistoryEntry {
 
     /// The result column: the outcome, with the reason when one is known.
     pub fn outcome_line(&self) -> String {
-        match self.failure() {
+        let mut line = match self.failure() {
             Some(r) if !r.short.is_empty() => format!("{} · {}", self.outcome_text(), r.short),
             _ => self.outcome_text().into(),
+        };
+        if self.elevated {
+            line.push_str(" · 관리자 권한");
         }
+        line
+    }
+
+    /// A failure whose code says only an elevated install works.
+    pub fn needed_admin(&self) -> bool {
+        self.outcome == "failed" && self.exit_code.is_some_and(crate::explain::needs_admin)
     }
 
     pub fn tone(&self) -> Tone {
@@ -196,6 +215,7 @@ impl HistoryEntry {
             "success" => Tone::Success,
             "failed" => Tone::Danger,
             "running" => Tone::Accent,
+            "cancelled" => Tone::Muted,
             _ => Tone::Warning,
         }
     }
@@ -266,6 +286,10 @@ pub struct Preferences {
     // 2.0 additions. 1.x ignores unknown fields when it reads the file.
     pub skipped_versions: Vec<SkippedVersion>,
     pub install_modes: Vec<InstallChoice>,
+    /// Freshet's own updates include pre-releases.
+    pub prerelease_updates: bool,
+    /// `source/id` of apps that install only with administrator rights.
+    pub admin_packages: Vec<String>,
 }
 
 impl Default for Preferences {
@@ -279,6 +303,8 @@ impl Default for Preferences {
             hidden_packages: Vec::new(),
             skipped_versions: Vec::new(),
             install_modes: Vec::new(),
+            prerelease_updates: false,
+            admin_packages: Vec::new(),
         }
     }
 }
@@ -306,6 +332,10 @@ struct RawPreferences {
     skipped_versions: Option<Vec<serde_json::Value>>,
     #[serde(default)]
     install_modes: Option<Vec<serde_json::Value>>,
+    #[serde(default)]
+    prerelease_updates: Option<serde_json::Value>,
+    #[serde(default)]
+    admin_packages: Option<Vec<serde_json::Value>>,
 }
 
 fn lenient<T: serde::de::DeserializeOwned>(values: Option<Vec<serde_json::Value>>, valid: impl Fn(&T) -> bool) -> Vec<T> {
@@ -389,6 +419,8 @@ impl Preferences {
             hidden_packages: hidden,
             skipped_versions: lenient(raw.skipped_versions, |v: &SkippedVersion| !v.key.trim().is_empty() && !v.version.trim().is_empty()),
             install_modes: lenient(raw.install_modes, |v: &InstallChoice| !v.key.trim().is_empty() && matches!(v.mode.as_str(), "silent" | "interactive")),
+            prerelease_updates: raw.prerelease_updates.and_then(|v| v.as_bool()).unwrap_or(false),
+            admin_packages: lenient(raw.admin_packages, |v: &String| !v.trim().is_empty()),
         })
     }
 
@@ -407,6 +439,25 @@ impl Preferences {
     pub fn install_choice(&self, p: &Package) -> Option<&str> {
         let key = p.hold_key();
         self.install_modes.iter().find(|c| same_name(&c.key, &key)).map(|c| c.mode.as_str())
+    }
+
+    /// `p` is remembered as installing only with administrator rights.
+    pub fn needs_admin(&self, p: &Package) -> bool {
+        let key = p.hold_key();
+        self.admin_packages.iter().any(|k| same_name(k, &key))
+    }
+
+    /// Remembers or forgets that `p` needs administrator rights. Returns whether anything changed.
+    pub fn set_needs_admin(&mut self, p: &Package, on: bool) -> bool {
+        if self.needs_admin(p) == on {
+            return false;
+        }
+        let key = p.hold_key();
+        self.admin_packages.retain(|k| !same_name(k, &key));
+        if on {
+            self.admin_packages.push(key);
+        }
+        true
     }
 
     pub fn is_skipped(&self, p: &Package) -> bool {

@@ -18,6 +18,12 @@ pub struct Look {
     pub reduce_motion: bool,
 }
 
+/// The window's native handle as a number, for prompts that should sit in front of it.
+#[cfg(not(windows))]
+pub fn window_handle(_: &slint::Window) -> isize {
+    0
+}
+
 #[cfg(not(windows))]
 pub fn system_look() -> Look {
     Look { dark: false, high_contrast: None, reduce_motion: false }
@@ -173,6 +179,10 @@ mod win {
         })?
     }
 
+    pub fn window_handle(window: &slint::Window) -> isize {
+        hwnd(window).map_or(0, |h| h.0 as isize)
+    }
+
     /// Opens a file, folder or URL with its default handler. Callers pass
     /// only paths Freshet owns or fixed addresses, never text it has read.
     pub fn open(target: &str) -> Result<(), String> {
@@ -246,8 +256,12 @@ mod win {
     // Keep the native frame (snap layouts, resize, accessibility) and only tint it.
     pub fn style_title_bar(window: &slint::Window, caption: Color, text: Color, dark: bool) {
         window.with_winit_window(|w| {
-            let Ok(handle) = w.window_handle() else { return };
-            let RawWindowHandle::Win32(h) = handle.as_raw() else { return };
+            let Ok(handle) = w.window_handle() else {
+                return;
+            };
+            let RawWindowHandle::Win32(h) = handle.as_raw() else {
+                return;
+            };
             let hwnd = HWND(h.hwnd.get() as *mut _);
             let dark = BOOL::from(dark);
             let caption = colorref(caption);
@@ -268,7 +282,9 @@ mod win {
         let Some(hwnd) = hwnd(window) else { return };
         unsafe {
             // winit has already set up COM on this thread.
-            let Ok(list) = CoCreateInstance::<_, ITaskbarList3>(&TaskbarList, None, CLSCTX_INPROC_SERVER) else { return };
+            let Ok(list) = CoCreateInstance::<_, ITaskbarList3>(&TaskbarList, None, CLSCTX_INPROC_SERVER) else {
+                return;
+            };
             if list.HrInit().is_err() {
                 return;
             }
@@ -295,11 +311,15 @@ mod win {
         use windows::Win32::System::LibraryLoader::GetModuleHandleW;
         use windows::Win32::UI::Shell::{NIF_ICON, NIF_INFO, NIF_TIP, NIIF_USER, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW};
         use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, LoadIconW};
-        let Some(hwnd) = hwnd(window) else { return false };
+        let Some(hwnd) = hwnd(window) else {
+            return false;
+        };
         if unsafe { GetForegroundWindow() } == hwnd {
             return false;
         }
-        let Ok(module) = (unsafe { GetModuleHandleW(None) }) else { return false };
+        let Ok(module) = (unsafe { GetModuleHandleW(None) }) else {
+            return false;
+        };
         // The exe's own icon (resource 1, see build.rs).
         let icon = unsafe { LoadIconW(Some(HINSTANCE(module.0)), windows::core::PCWSTR(1 as *const u16)) }.unwrap_or_default();
         let mut data = NOTIFYICONDATAW {
@@ -331,4 +351,4 @@ mod win {
 }
 
 #[cfg(windows)]
-pub use win::{alert, clear_notification, computer_name, notify, open, save_file_dialog, single_instance, style_title_bar, system_look, taskbar_progress};
+pub use win::{alert, clear_notification, computer_name, notify, open, save_file_dialog, single_instance, style_title_bar, system_look, taskbar_progress, window_handle};

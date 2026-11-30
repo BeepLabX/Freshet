@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use freshet_core::engine::Commands;
 use freshet_core::metadata::{Cancelled, SizeEstimate};
-use freshet_core::model::{HiddenPackage, HistoryEntry, InstallChoice, Package, Preferences, SkippedVersion, now};
+use freshet_core::model::{HiddenPackage, HistoryEntry, InstallChoice, InstallUi, Package, Preferences, SkippedVersion, now};
 use freshet_core::storage::Storage;
 use freshet_core::winget::{CommandResult, Scan};
 
@@ -66,16 +66,22 @@ impl Preview {
         if let Some(p) = self.packages.get(2) {
             prefs.install_modes.push(InstallChoice { key: p.hold_key(), mode: "interactive".into() });
         }
+        // The sample failure below needed administrator rights.
+        if let Some(p) = self.packages.get(7) {
+            prefs.admin_packages.push(p.hold_key());
+        }
         let _ = storage.save_preferences(prefs);
         for (i, outcome) in [(0, "success"), (3, "app-restart"), (7, "failed"), (1, "success")] {
-            let Some(p) = self.packages.get(i) else { continue };
+            let Some(p) = self.packages.get(i) else {
+                continue;
+            };
             let mut h = HistoryEntry::for_package(p);
             h.started = now() - chrono::Duration::hours(30 - i as i64);
             h.finished = Some(h.started + chrono::Duration::minutes(2));
             h.outcome = outcome.into();
             h.after = if outcome == "success" { p.available.clone() } else { p.installed.clone() };
-            // 0x8A150101: the app was running.
-            h.exit_code = Some(if outcome == "failed" { -1978334975 } else { 0 });
+            // 0x80073D28: the package installs only with administrator rights.
+            h.exit_code = Some(if outcome == "failed" { 0x80073D28u32 as i32 } else { 0 });
             h.detail = "미리보기 데이터입니다.".into();
             let _ = storage.save_entry(&h);
         }
@@ -150,6 +156,19 @@ impl Commands for Preview {
         progress("Successfully installed\n");
         self.installed.lock().unwrap().insert(id);
         Ok(CommandResult { exit_code: 0, output: "Successfully installed".into(), error: String::new() })
+    }
+
+    /// No prompt and nothing elevated: the same simulated install, written to the log as the helper would.
+    fn run_elevated(&self, p: &Package, ui: InstallUi, log: &std::path::Path, progress: &mut dyn FnMut(&str), timeout: Duration) -> Result<CommandResult, BoxError> {
+        let args = freshet_core::winget::upgrade_arguments(p, ui)?;
+        let mut file = std::fs::OpenOptions::new().append(true).open(log)?;
+        let mut both = |t: &str| {
+            use std::io::Write;
+            let _ = file.write_all(t.as_bytes());
+            progress(t);
+        };
+        both("미리보기: 관리자 권한 확인 창을 띄우지 않습니다.\n");
+        self.run(&args, &mut both, timeout, &AtomicBool::new(false))
     }
 
     fn installed_version(&self, p: &Package) -> Result<String, BoxError> {
