@@ -49,6 +49,9 @@ fn apply_look(ui: &AppWindow, theme_arg: Option<&str>) -> bool {
 
 fn main() {
     selfupdate::startup();
+    // Shortcuts start Freshet inside its install folder; leave it, so nothing
+    // started from here keeps that folder from being replaced or removed.
+    let _ = std::env::set_current_dir(freshet_core::process::neutral_dir());
     let args: Vec<String> = std::env::args().collect();
     // The elevated copy that updates one package for a "run as administrator"
     // attempt: no window, no settings, only that one checked winget command.

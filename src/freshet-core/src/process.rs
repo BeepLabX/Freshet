@@ -124,11 +124,21 @@ impl Drop for Tree {
     }
 }
 
+/// The working folder for everything Freshet starts. Installers can leave a
+/// process running (an app's own updater, for one) that keeps the folder it
+/// was started in; Windows can't remove a folder that is any process's current
+/// folder. So it must never be Freshet's install folder, which the installer
+/// and self-update replace.
+pub fn neutral_dir() -> PathBuf {
+    let system = std::env::var_os("SystemRoot").map(|r| PathBuf::from(r).join("System32"));
+    system.filter(|d| d.is_dir()).unwrap_or_else(std::env::temp_dir)
+}
+
 /// Runs a program and returns its exit code and cleaned output. `progress`
 /// gets each cleaned chunk of stdout and stderr as it arrives.
 pub fn run_program(program: &Path, args: &[String], progress: &mut dyn FnMut(&str), timeout: Duration, cancel: &AtomicBool) -> Result<CommandResult, BoxError> {
     let mut command = Command::new(program);
-    command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command.args(args).current_dir(neutral_dir()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -483,6 +493,7 @@ pub mod elevated {
         let exe = std::env::current_exe()?;
         let line = arguments(p, ui, &record).iter().map(|a| quote(a)).collect::<Vec<_>>().join(" ");
         let (file, params) = (HSTRING::from(exe.as_os_str()), HSTRING::from(line));
+        let folder = HSTRING::from(super::neutral_dir().as_os_str());
         let mut info = SHELLEXECUTEINFOW {
             cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
             fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
@@ -490,6 +501,7 @@ pub mod elevated {
             lpVerb: w!("runas"),
             lpFile: PCWSTR(file.as_ptr()),
             lpParameters: PCWSTR(params.as_ptr()),
+            lpDirectory: PCWSTR(folder.as_ptr()),
             nShow: SW_HIDE.0,
             ..Default::default()
         };

@@ -147,6 +147,10 @@ pub fn execute(storage: &Storage, commands: &dyn Commands, p: &Package, attempt:
     if let Err(e) = run() {
         entry.outcome = if e.is::<ElevationCancelled>() { "cancelled" } else { "failed" }.into();
         entry.detail = e.to_string();
+        if entry.detail == crate::process::TIMED_OUT {
+            // An installer started with its own elevation isn't in winget's process tree, so it can outlive the timeout.
+            entry.detail = "60분 안에 끝나지 않아 중단했습니다. 설치 프로그램이 아직 남아 있을 수 있습니다. 작업 표시줄에서 설치 창이나 권한 확인 창을 확인하고, 없으면 PC를 다시 시작한 뒤 다시 시도하세요.".into();
+        }
     }
     entry.finished = Some(now());
     storage.save_entry(&entry)?;
