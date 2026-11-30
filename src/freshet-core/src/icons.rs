@@ -116,6 +116,16 @@ pub fn parse_reference(reference: &str, lookup: impl Fn(&str) -> Option<String>)
     Some((path, index))
 }
 
+/// The app's own program file from its uninstall entry's DisplayIcon, when it
+/// is an `.exe` that `exists`. `None` when the entry is unknown, points
+/// elsewhere, or the file is gone. Compared before and after an update, it
+/// tells an installer that removed the app from one that replaced it.
+pub fn installed_program(p: &Package, entries: &[InstalledIcon], lookup: impl Fn(&str) -> Option<String>, exists: impl Fn(&str) -> bool) -> Option<String> {
+    let entry = match_icon(p, entries)?;
+    let (path, _) = parse_reference(&entry.reference, lookup)?;
+    (path.to_ascii_lowercase().ends_with(".exe") && exists(&path)).then_some(path)
+}
+
 /// Mostly-white icons get a dark tile so they stay visible. `bgra` is
 /// 4 bytes per pixel.
 pub fn needs_dark_background(bgra: &[u8]) -> bool {

@@ -15,6 +15,12 @@ use crate::winget::{CommandResult, hex, upgrade_arguments};
 pub trait Commands {
     fn run(&self, args: &[String], progress: &mut dyn FnMut(&str), timeout: Duration, cancel: &AtomicBool) -> Result<CommandResult, Box<dyn std::error::Error + Send + Sync>>;
     fn installed_version(&self, p: &Package) -> Result<String, Box<dyn std::error::Error + Send + Sync>>;
+    /// The app's program file if it is on disk now (see
+    /// [`crate::icons::installed_program`]). `None` where it can't be told.
+    fn installed_program(&self, p: &Package) -> Option<String> {
+        let _ = p;
+        None
+    }
     /// Updates `p` with administrator rights after Windows asks the user.
     /// The installer's output goes to `log`; `progress` gets it as it arrives.
     /// A declined prompt is `ElevationCancelled`.
@@ -93,6 +99,9 @@ pub fn execute(storage: &Storage, commands: &dyn Commands, p: &Package, attempt:
     (hooks.started)(&entry);
 
     let log = entry.log_file.clone();
+    // Some installers remove the old version, fail to put the new one in place
+    // and still report success; the uninstall entry then shows the new version.
+    let program_before = commands.installed_program(p);
     let mut run = || -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let args = upgrade_arguments(p, attempt.ui)?;
         // Fixed 60-minute ceiling, as in 1.x.
@@ -129,6 +138,13 @@ pub fn execute(storage: &Storage, commands: &dyn Commands, p: &Package, attempt:
             }
             let reached = target_reached(&entry.after, &entry.target);
             entry.outcome = if is_reboot(result.exit_code) { "reboot" } else if reached { "success" } else if restart_app { "app-restart" } else { "unverified" }.into();
+            if let Some(program) = program_before.as_deref().filter(|_| matches!(entry.outcome.as_str(), "success" | "unverified"))
+                && commands.installed_program(p).is_none()
+            {
+                append(&log, &format!("[실행 파일 확인] 설치 전에 있던 {program} 이(가) 없습니다.\n"))?;
+                entry.outcome = "failed".into();
+                entry.detail = format!("설치 프로그램은 성공을 알렸지만 앱 실행 파일({program})이 사라졌습니다. 앱이 제거된 상태일 수 있습니다. 앱이 실행 중이었거나 앱 자체 업데이트와 겹쳤을 수 있으니, 앱의 공식 설치본으로 다시 설치하세요.");
+            }
             if entry.detail.is_empty() {
                 entry.detail = match entry.outcome.as_str() {
                     "success" => "목표 버전 이상이 설치된 것을 확인했습니다.",

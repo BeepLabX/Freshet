@@ -51,6 +51,8 @@ export struct HiddenRow {
     name: string,
     id: string,
     source: string,
+    // Why Freshet hid it: a known issue with its update. Empty for apps the user hid.
+    note: string,
 }
 
 export struct ReviewRow {
@@ -593,10 +595,40 @@ component HiddenPage inherits VerticalLayout {
                     animate background { duration: Theme.quick; }
                     accessible-role: list-item;
                     accessible-label: h.name + ", " + h.id + ", " + h.source;
+                    accessible-description: h.note;
                     touch := TouchArea { }
+                    note-popup := PopupWindow {
+                        x: 18px; y: parent.height - 6px; width: min(420px, parent.width - 36px);
+                        close-policy: close-on-click-outside;
+                        Rectangle {
+                            background: Theme.surface; border-radius: 10px; border-width: 1px; border-color: Theme.border;
+                            drop-shadow-blur: 18px; drop-shadow-offset-y: 6px; drop-shadow-color: Theme.shadow.with-alpha(Theme.high-contrast ? 0 : 0.25);
+                            HorizontalLayout {
+                                padding: 12px; spacing: 8px;
+                                Glyph { text: "\u{E7BA}"; font-size: 14px; color: Theme.warning; vertical-alignment: top; }
+                                Text { text: h.note + "\n숨김 유지를 권장합니다."; color: Theme.text; font-size: 12px; wrap: word-wrap; horizontal-stretch: 1; }
+                            }
+                        }
+                    }
                     HorizontalLayout {
                         padding-left: 18px; padding-right: 16px; spacing: 12px;
-                        Text { text: h.name; horizontal-stretch: 1; color: Theme.text; font-weight: 700; vertical-alignment: center; overflow: elide; }
+                        HorizontalLayout {
+                            horizontal-stretch: 1; spacing: 8px;
+                            Text { text: h.name; color: Theme.text; font-weight: 700; vertical-alignment: center; overflow: elide; }
+                            if h.note != "": Rectangle {
+                                width: 22px;
+                                accessible-role: button;
+                                accessible-label: "숨긴 이유";
+                                accessible-description: h.note;
+                                accessible-action-default => { note-popup.show(); }
+                                note-touch := TouchArea {
+                                    clicked => { note-popup.show(); }
+                                    changed has-hover => { if self.has-hover { note-popup.show(); } else { note-popup.close(); } }
+                                }
+                                Glyph { text: "\u{E70B}"; font-size: 14px; color: note-touch.has-hover ? Theme.text : Theme.warning; vertical-alignment: center; horizontal-alignment: center; }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
                         Text { text: h.id; width: 260px; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide; }
                         Text { text: h.source; width: 100px; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide; }
                         Rectangle { width: 100px; Button { small: true; text: "숨김 해제"; enabled: !root.busy; clicked => { Hidden.restore(i); } } }

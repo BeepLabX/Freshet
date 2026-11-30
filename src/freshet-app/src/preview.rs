@@ -26,6 +26,7 @@ const NAMES: &[(&str, &str, &str)] = &[
     ("Windows Terminal", "9N0DX20HK701", "msstore"),
     ("OBS Studio", "OBSProject.OBSStudio", "winget"),
     ("네이버 웨일", "Naver.Whale", "winget"),
+    ("Orca", "StablyAI.Orca", "winget"),
 ];
 
 pub struct Preview {
