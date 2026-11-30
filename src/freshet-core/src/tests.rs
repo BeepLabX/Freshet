@@ -365,12 +365,19 @@ struct TestCommands {
     decline: RefCell<bool>,
     /// What `installed_program` returns, call by call; `None` once empty.
     programs: RefCell<VecDeque<Option<String>>>,
+    all_users: RefCell<bool>,
+    show: RefCell<String>,
+    calls: RefCell<Vec<Vec<String>>>,
 }
 
 impl Commands for TestCommands {
-    fn run(&self, _: &[String], progress: &mut dyn FnMut(&str), _: Duration, _: &std::sync::atomic::AtomicBool) -> Result<CommandResult, Box<dyn std::error::Error + Send + Sync>> {
+    fn run(&self, args: &[String], progress: &mut dyn FnMut(&str), _: Duration, _: &std::sync::atomic::AtomicBool) -> Result<CommandResult, Box<dyn std::error::Error + Send + Sync>> {
         if *self.fail.borrow() {
             return Err("simulated process launch error".into());
+        }
+        self.calls.borrow_mut().push(args.to_vec());
+        if args.first().is_some_and(|a| a == "show") {
+            return Ok(CommandResult { exit_code: 0, output: self.show.borrow().clone(), error: String::new() });
         }
         progress("simulated installer output\n");
         Ok(CommandResult { exit_code: *self.exit.borrow(), output: self.output.borrow().clone(), error: String::new() })
@@ -385,6 +392,7 @@ impl Commands for TestCommands {
         &self,
         _: &Package,
         _: InstallUi,
+        all_users: bool,
         log: &std::path::Path,
         progress: &mut dyn FnMut(&str),
         _: Duration,
@@ -393,6 +401,7 @@ impl Commands for TestCommands {
             return Err(Box::new(ElevationCancelled));
         }
         *self.elevated_calls.borrow_mut() += 1;
+        *self.all_users.borrow_mut() = all_users;
         // The helper appends to the log itself.
         fs::OpenOptions::new().append(true).open(log)?.write_all(b"elevated installer output\n")?;
         progress("elevated installer output\n");
@@ -956,7 +965,7 @@ fn elevated_attempts() {
     let storage = store(&dir, "elevated-data");
     let p = &packages()[0];
     let fake = TestCommands { after: RefCell::new("2.7.14".into()), ..Default::default() };
-    let attempt = Attempt { ui: InstallUi::Silent, elevated: true, retry_of: "0123456789abcdef0123456789abcdef".into() };
+    let attempt = Attempt { ui: InstallUi::Silent, elevated: true, retry_of: "0123456789abcdef0123456789abcdef".into(), machine_wide: false };
     let go = || engine::execute(&storage, &fake, p, &attempt, Hooks { started: &mut |_| {}, progress: &mut |_| {}, verifying: &mut || {}, delay: &|| {} }).unwrap();
     let done = go();
     assert_eq!(*fake.elevated_calls.borrow(), 1, "An elevated attempt goes through the elevated runner only");
@@ -1116,4 +1125,46 @@ fn machine_wide_failure_advice() {
     }
     let uninstall = HistoryEntry { outcome: "failed".into(), exit_code: Some(0x8A150030u32 as i32), ..Default::default() };
     assert_eq!(uninstall.outcome_line(), "실패 · 이전 버전 제거 실패");
+}
+
+#[test]
+fn machine_wide_msi_gets_all_users() {
+    let p = Package { name: "DeckCraft".into(), id: "ArtCraft.DeckCraft".into(), source: "winget".into(), installed: "0.19.1".into(), available: "0.20.0".into() };
+    let args = winget::upgrade_arguments_for(&p, InstallUi::Silent, true).unwrap();
+    assert!(args.ends_with(&["--custom".to_string(), "ALLUSERS=1".into()]) && !args.contains(&"--override".into()), "Added to winget's switches, never replacing them");
+    assert!(!winget::upgrade_arguments(&p, InstallUi::Silent).unwrap().contains(&"--custom".into()));
+    assert_eq!(crate::process::elevated::arguments(&p, InstallUi::Silent, true, "0123456789abcdef0123456789abcdef").last().unwrap(), "--all-users");
+
+    // `winget show` as winget 1.30 prints it in Korean and in English.
+    assert_eq!(winget::installer_type("찾음 DeckCraft [ArtCraft.DeckCraft]\n설치 관리자:\n  설치 관리자 유형: wix\n  설치 관리자 URL: https://x/y.msi\n").as_deref(), Some("wix"));
+    assert_eq!(winget::installer_type("Installer:\n  Installer Type: exe\n").as_deref(), Some("exe"));
+    assert_eq!(winget::installer_type("Installer:\n  No applicable installer found; see logs for more details.\n"), None);
+    assert!(winget::is_msi("msi") && winget::is_msi("wix") && !winget::is_msi("exe") && !winget::is_msi("burn"));
+
+    let dir = tempfile::tempdir().unwrap();
+    let storage = store(&dir, "all-users-data");
+    let fake = TestCommands { after: RefCell::new("0.20.0".into()), show: RefCell::new("  Installer Type: wix\n".into()), ..Default::default() };
+    let go = |machine_wide: bool, elevated: bool| {
+        fake.calls.borrow_mut().clear();
+        let attempt = Attempt { ui: InstallUi::Silent, elevated, retry_of: String::new(), machine_wide };
+        engine::execute(&storage, &fake, &p, &attempt, Hooks { started: &mut |_| {}, progress: &mut |_| {}, verifying: &mut || {}, delay: &|| {} }).unwrap()
+    };
+    let done = go(true, true);
+    assert!(done.outcome == "success" && *fake.all_users.borrow(), "A machine-wide MSI runs elevated with ALLUSERS=1");
+    assert!(fs::read_to_string(&done.log_file).unwrap().contains("ALLUSERS=1 전달"), "The log says why");
+
+    go(true, false);
+    let upgrade = fake.calls.borrow().iter().find(|a| a[0] == "upgrade").cloned().unwrap();
+    assert!(upgrade.contains(&"ALLUSERS=1".into()), "Also when the user turned administrator rights off");
+
+    go(false, false);
+    assert!(fake.calls.borrow().iter().all(|a| a[0] != "show" && !a.contains(&"ALLUSERS=1".into())), "Per-user apps: no extra query, no property");
+
+    *fake.show.borrow_mut() = "  Installer Type: exe\n".into();
+    go(true, true);
+    assert!(!*fake.all_users.borrow(), "An EXE installer never gets an MSI property");
+
+    *fake.show.borrow_mut() = String::new();
+    let unknown = go(true, true);
+    assert!(!*fake.all_users.borrow() && unknown.outcome == "success", "Unknown type: update as before");
 }

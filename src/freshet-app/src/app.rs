@@ -1160,6 +1160,7 @@ impl App {
             .filter(|r| self.prefs.runs_elevated(&r.package, r.machine_wide))
             .map(|r| r.package.hold_key())
             .collect();
+        let machine_wide: std::collections::HashSet<String> = queue.iter().map(|&i| &self.list.rows[i]).filter(|r| r.machine_wide).map(|r| r.package.hold_key()).collect();
         self.run = Some(Run { queue, progress: progress.clone(), started: Instant::now(), done: 0, admin_needed: 0, current: None, updated: Vec::new(), _timer: timer });
         self.render_list();
 
@@ -1177,6 +1178,7 @@ impl App {
             let attempt = |p: &freshet_core::model::Package| Attempt {
                 ui: prefs.install_ui(p),
                 elevated: elevated.contains(&p.hold_key()),
+                machine_wide: machine_wide.contains(&p.hold_key()),
                 retry_of: retries.get(&p.hold_key()).cloned().unwrap_or_default(),
             };
             let (tally, error) = run_queue(&storage, backend.commands(), &packages, &attempt, &stop, &|| backend.delay(), &mut |event| match event {

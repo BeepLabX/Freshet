@@ -57,8 +57,8 @@ impl Commands for Installed {
     fn run(&self, args: &[String], progress: &mut dyn FnMut(&str), timeout: Duration, cancel: &AtomicBool) -> Result<CommandResult, BoxError> {
         self.0.run(args, progress, timeout, cancel)
     }
-    fn run_elevated(&self, p: &Package, ui: InstallUi, log: &Path, progress: &mut dyn FnMut(&str), timeout: Duration) -> Result<CommandResult, BoxError> {
-        self.0.run_elevated(p, ui, log, progress, timeout)
+    fn run_elevated(&self, p: &Package, ui: InstallUi, all_users: bool, log: &Path, progress: &mut dyn FnMut(&str), timeout: Duration) -> Result<CommandResult, BoxError> {
+        self.0.run_elevated(p, ui, all_users, log, progress, timeout)
     }
     fn installed_version(&self, p: &Package) -> Result<String, BoxError> {
         self.0.installed_version(p)
