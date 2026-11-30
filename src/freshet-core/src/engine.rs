@@ -9,7 +9,7 @@ use std::time::Duration;
 use crate::model::{HistoryEntry, InstallUi, Package, now};
 use crate::storage::Storage;
 use crate::version::target_reached;
-use crate::winget::{CommandResult, hex, upgrade_arguments};
+use crate::winget::{CommandResult, hex, upgrade_arguments_for};
 
 /// The process boundary, faked in tests so no real installer ever runs.
 pub trait Commands {
@@ -18,15 +18,17 @@ pub trait Commands {
     /// Updates `p` with administrator rights after Windows asks the user.
     /// The installer's output goes to `log`; `progress` gets it as it arrives.
     /// A declined prompt is `ElevationCancelled`.
+    /// `all_users` adds `ALLUSERS=1` (see `winget::upgrade_arguments_for`).
     fn run_elevated(
         &self,
         p: &Package,
         ui: InstallUi,
+        all_users: bool,
         log: &Path,
         progress: &mut dyn FnMut(&str),
         timeout: Duration,
     ) -> Result<CommandResult, Box<dyn std::error::Error + Send + Sync>> {
-        let _ = (p, ui, log, progress, timeout);
+        let _ = (p, ui, all_users, log, progress, timeout);
         Err("이 환경에서는 관리자 권한으로 실행할 수 없습니다.".into())
     }
 }
@@ -50,12 +52,32 @@ pub struct Attempt {
     pub elevated: bool,
     /// The record ID of the attempt this retries, if any.
     pub retry_of: String,
+    /// Installed for all users: an MSI is then told so with `ALLUSERS=1`.
+    pub machine_wide: bool,
 }
 
 impl Attempt {
     pub fn plain(ui: InstallUi) -> Self {
-        Self { ui, elevated: false, retry_of: String::new() }
+        Self { ui, elevated: false, retry_of: String::new(), machine_wide: false }
     }
+}
+
+/// Whether to pass `ALLUSERS=1`: for an app installed for all users whose new
+/// installer is an MSI. Asks `winget show`; if that fails, nothing is added.
+fn all_users(commands: &dyn Commands, p: &Package, log: &str) -> bool {
+    if crate::table::same_name(&p.source, "msstore") {
+        return false;
+    }
+    let shown = commands.run(&crate::winget::show_arguments(p), &mut |_| {}, Duration::from_secs(60), &AtomicBool::new(false));
+    let kind = shown.ok().filter(|r| r.exit_code == 0).and_then(|r| crate::winget::installer_type(&r.output));
+    let on = kind.as_deref().is_some_and(crate::winget::is_msi);
+    let note = match &kind {
+        Some(k) if on => format!("모든 사용자용 설치 · 설치 관리자 유형 {k} → {} 전달\n", crate::winget::ALL_USERS),
+        Some(k) => format!("모든 사용자용 설치 · 설치 관리자 유형 {k}\n"),
+        None => "모든 사용자용 설치 · 설치 관리자 유형을 확인하지 못함\n".into(),
+    };
+    let _ = append(log, &note);
+    on
 }
 
 pub struct Hooks<'a> {
@@ -94,12 +116,13 @@ pub fn execute(storage: &Storage, commands: &dyn Commands, p: &Package, attempt:
 
     let log = entry.log_file.clone();
     let mut run = || -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let args = upgrade_arguments(p, attempt.ui)?;
+        let all_users = attempt.machine_wide && all_users(commands, p, &log);
+        let args = upgrade_arguments_for(p, attempt.ui, all_users)?;
         // Fixed 60-minute ceiling, as in 1.x.
         let timeout = Duration::from_secs(60 * 60);
         let result = if attempt.elevated {
             // The elevated helper writes the output to the log itself.
-            commands.run_elevated(p, attempt.ui, Path::new(&log), &mut |text| (hooks.progress)(text), timeout)?
+            commands.run_elevated(p, attempt.ui, all_users, Path::new(&log), &mut |text| (hooks.progress)(text), timeout)?
         } else {
             commands.run(&args, &mut |text| {
                 let _ = append(&log, text);

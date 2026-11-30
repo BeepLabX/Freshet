@@ -161,8 +161,8 @@ impl Commands for Preview {
     }
 
     /// No prompt and nothing elevated: the same simulated install, written to the log as the helper would.
-    fn run_elevated(&self, p: &Package, ui: InstallUi, log: &std::path::Path, progress: &mut dyn FnMut(&str), timeout: Duration) -> Result<CommandResult, BoxError> {
-        let args = freshet_core::winget::upgrade_arguments(p, ui)?;
+    fn run_elevated(&self, p: &Package, ui: InstallUi, all_users: bool, log: &std::path::Path, progress: &mut dyn FnMut(&str), timeout: Duration) -> Result<CommandResult, BoxError> {
+        let args = freshet_core::winget::upgrade_arguments_for(p, ui, all_users)?;
         let mut file = std::fs::OpenOptions::new().append(true).open(log)?;
         let mut both = |t: &str| {
             use std::io::Write;

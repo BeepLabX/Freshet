@@ -329,8 +329,8 @@ impl Commands for Winget {
         run_program(&locate_winget()?, args, progress, timeout, cancel)
     }
 
-    fn run_elevated(&self, p: &Package, ui: InstallUi, log: &Path, progress: &mut dyn FnMut(&str), timeout: Duration) -> Result<CommandResult, BoxError> {
-        elevated::run(p, ui, log, progress, timeout)
+    fn run_elevated(&self, p: &Package, ui: InstallUi, all_users: bool, log: &Path, progress: &mut dyn FnMut(&str), timeout: Duration) -> Result<CommandResult, BoxError> {
+        elevated::run(p, ui, all_users, log, progress, timeout)
     }
 
     fn installed_version(&self, p: &Package) -> Result<String, BoxError> {
@@ -380,9 +380,16 @@ pub mod elevated {
     }
 
     /// What the elevated copy is started with: only the fields that rebuild the command.
-    pub fn arguments(p: &Package, ui: InstallUi, record: &str) -> Vec<String> {
-        [SWITCH, "--id", &p.id, "--source", &p.source, "--version", &p.available, "--mode", mode(ui), "--record", record].iter().map(|s| s.to_string()).collect()
+    pub fn arguments(p: &Package, ui: InstallUi, all_users: bool, record: &str) -> Vec<String> {
+        let mut args: Vec<String> = [SWITCH, "--id", &p.id, "--source", &p.source, "--version", &p.available, "--mode", mode(ui), "--record", record].iter().map(|s| s.to_string()).collect();
+        if all_users {
+            args.push(ALL_USERS_SWITCH.into());
+        }
+        args
     }
+
+    /// Tells the helper to add `ALLUSERS=1`. A flag, so no property text crosses the elevation boundary.
+    pub const ALL_USERS_SWITCH: &str = "--all-users";
 
     /// One argument quoted the way Windows splits a command line.
     pub fn quote(arg: &str) -> String {
@@ -437,7 +444,8 @@ pub mod elevated {
             }
         };
         let p = Package { name: String::new(), id: value("--id"), source: value("--source"), installed: String::new(), available: value("--version") };
-        let result = winget::upgrade_arguments(&p, ui)
+        let all_users = args.iter().any(|a| a == ALL_USERS_SWITCH);
+        let result = winget::upgrade_arguments_for(&p, ui, all_users)
             .map_err(BoxError::from)
             .and_then(|a| Ok((locate_winget()?, a)))
             .and_then(|(winget, a)| run_program(&winget, &a, &mut |t| say(t), Duration::from_secs(60 * 60), &AtomicBool::new(false)));
@@ -483,12 +491,12 @@ pub mod elevated {
     }
 
     #[cfg(not(windows))]
-    pub fn run(_: &Package, _: InstallUi, _: &Path, _: &mut dyn FnMut(&str), _: Duration) -> Result<CommandResult, BoxError> {
+    pub fn run(_: &Package, _: InstallUi, _: bool, _: &Path, _: &mut dyn FnMut(&str), _: Duration) -> Result<CommandResult, BoxError> {
         Err("관리자 권한 실행은 Windows에서만 합니다.".into())
     }
 
     #[cfg(windows)]
-    pub fn run(p: &Package, ui: InstallUi, log: &Path, progress: &mut dyn FnMut(&str), timeout: Duration) -> Result<CommandResult, BoxError> {
+    pub fn run(p: &Package, ui: InstallUi, all_users: bool, log: &Path, progress: &mut dyn FnMut(&str), timeout: Duration) -> Result<CommandResult, BoxError> {
         use crate::engine::ElevationCancelled;
         use std::sync::atomic::Ordering;
         use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, HWND, WAIT_OBJECT_0};
@@ -500,7 +508,7 @@ pub mod elevated {
 
         let record = record_of(log).ok_or("관리자 권한 실행에 쓸 로그 위치가 올바르지 않습니다.")?;
         let exe = std::env::current_exe()?;
-        let line = arguments(p, ui, &record).iter().map(|a| quote(a)).collect::<Vec<_>>().join(" ");
+        let line = arguments(p, ui, all_users, &record).iter().map(|a| quote(a)).collect::<Vec<_>>().join(" ");
         let (file, params) = (HSTRING::from(exe.as_os_str()), HSTRING::from(line));
         let folder = HSTRING::from(super::neutral_dir().as_os_str());
         let mut info = SHELLEXECUTEINFOW {
@@ -582,7 +590,7 @@ mod tests {
         assert_eq!(quote(r#"say "hi""#), r#""say \"hi\"""#);
         assert_eq!(quote(r"C:\dir with space\"), r#""C:\dir with space\\""#);
         let p = Package { name: "x".into(), id: "Microsoft.WSL".into(), source: "winget".into(), installed: "2.7.14.0".into(), available: "3.0.5".into() };
-        let args = elevated::arguments(&p, InstallUi::Silent, "0123456789abcdef0123456789abcdef");
+        let args = elevated::arguments(&p, InstallUi::Silent, false, "0123456789abcdef0123456789abcdef");
         assert_eq!(args.join(" "), "--elevated-upgrade --id Microsoft.WSL --source winget --version 3.0.5 --mode silent --record 0123456789abcdef0123456789abcdef");
     }
 

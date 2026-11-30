@@ -34,6 +34,18 @@ impl std::error::Error for IncompletePackage {}
 /// Arguments for updating exactly one package to the version the list showed.
 /// Never `--all`, never a reboot switch.
 pub fn upgrade_arguments(p: &Package, ui: InstallUi) -> Result<Vec<String>, IncompletePackage> {
+    upgrade_arguments_for(p, ui, false)
+}
+
+/// The MSI property that installs for all users. Without it an MSI that can
+/// install either way picks per-user under `/quiet` and refuses to update a
+/// copy installed for everyone (DeckCraft: "pass ALLUSERS=1 to msiexec").
+pub const ALL_USERS: &str = "ALLUSERS=1";
+
+/// `upgrade_arguments`, plus `--custom ALLUSERS=1` when `all_users`: only for an
+/// MSI or WiX installer, since other installers would take it as a bad switch.
+/// `--custom` adds to winget's own switches; `--override` would replace them.
+pub fn upgrade_arguments_for(p: &Package, ui: InstallUi, all_users: bool) -> Result<Vec<String>, IncompletePackage> {
     if !table::is_identifier(&p.id) || !table::is_identifier(&p.source) || p.available.trim().is_empty() || p.available.contains('…') {
         return Err(IncompletePackage);
     }
@@ -49,6 +61,10 @@ pub fn upgrade_arguments(p: &Package, ui: InstallUi) -> Result<Vec<String>, Inco
         InstallUi::Silent => args.push("--silent".into()),
         InstallUi::Interactive => args.push("--interactive".into()),
         InstallUi::Default => {}
+    }
+    if all_users {
+        args.push("--custom".into());
+        args.push(ALL_USERS.into());
     }
     Ok(args)
 }
@@ -92,6 +108,20 @@ pub fn list_arguments(p: &Package) -> Vec<String> {
 
 pub fn show_arguments(p: &Package) -> Vec<String> {
     ["show", "--id", &p.id, "--exact", "--source", &p.source, "--version", &p.available, "--disable-interactivity"].iter().map(|s| s.to_string()).collect()
+}
+
+static INSTALLER_TYPE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?im)^[ \t]*(?:Installer[ \t]+Type|설치[ \t]*관리자[ \t]*유형)[ \t]*:[ \t]*([A-Za-z0-9]+)").unwrap()
+});
+
+/// The installer type `winget show` reports, lowercased ("msi", "wix", "exe", …).
+pub fn installer_type(show_output: &str) -> Option<String> {
+    INSTALLER_TYPE.captures(show_output).map(|c| c[1].to_ascii_lowercase())
+}
+
+/// Windows Installer packages, which take MSI properties such as `ALLUSERS=1`.
+pub fn is_msi(installer_type: &str) -> bool {
+    matches!(installer_type, "msi" | "wix")
 }
 
 static KNOWN_EMPTY: LazyLock<Regex> = LazyLock::new(|| {
