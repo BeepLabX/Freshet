@@ -27,6 +27,8 @@ pub struct Row {
     pub tone: Tone,
     pub size: SizeState,
     pub size_note: String,
+    /// Installed for all users, so it updates only with administrator rights.
+    pub machine_wide: bool,
 }
 
 impl Row {
@@ -110,7 +112,7 @@ impl UpdateList {
             .into_iter()
             .enumerate()
             .map(|(order, package)| {
-                let mut row = Row { hidden: is_hidden(prefs, &package), excluded: false, skipped: prefs.is_skipped(&package), selected: false, order, status: String::new(), tone: Tone::Success, size: SizeState::Pending, size_note: SIZE_PENDING_NOTE.into(), package };
+                let mut row = Row { hidden: is_hidden(prefs, &package), excluded: false, skipped: prefs.is_skipped(&package), selected: false, order, status: String::new(), tone: Tone::Success, size: SizeState::Pending, size_note: SIZE_PENDING_NOTE.into(), machine_wide: false, package };
                 row.set_held(held(prefs, &row.package));
                 if !row.set_aside() {
                     // History is newest first; only the latest attempt for this package counts.
@@ -127,6 +129,14 @@ impl UpdateList {
             })
             .collect();
         Self { rows }
+    }
+
+    /// Marks the rows whose `source/id` is in `keys` as installed for all users.
+    pub fn mark_machine_wide(&mut self, keys: &[String]) {
+        for r in &mut self.rows {
+            let key = r.package.hold_key();
+            r.machine_wide = keys.iter().any(|k| same_name(k, &key));
+        }
     }
 
     /// Rows on screen for a search, in display order: held rows last.

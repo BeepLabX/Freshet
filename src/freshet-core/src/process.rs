@@ -310,7 +310,16 @@ impl Winget {
     /// too, for the scan log.
     pub fn scan(&self, accept_source: bool, progress: &mut dyn FnMut(&str), cancel: &AtomicBool) -> Result<(Scan, CommandResult), BoxError> {
         let result = self.run(&winget::scan_arguments(accept_source), progress, Duration::from_secs(3 * 60), cancel)?;
-        let scan = winget::interpret_scan(&result)?;
+        let mut scan = winget::interpret_scan(&result)?;
+        if !scan.packages.is_empty() {
+            // Which of them are installed for all users: those update only with
+            // administrator rights. Best effort; a failure leaves it unknown.
+            progress("\n[모든 사용자용 설치 확인] winget list --upgrade-available --scope machine\n");
+            scan.machine_wide = self
+                .run(&winget::machine_scope_arguments(accept_source), progress, Duration::from_secs(2 * 60), cancel)
+                .ok()
+                .and_then(|r| winget::interpret_machine_scope(&r));
+        }
         Ok((scan, result))
     }
 }

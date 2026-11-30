@@ -865,7 +865,7 @@ fn fixture_is_what_2_0_writes() {
     let p = Preferences::parse(fixture).unwrap();
     assert_eq!(p.skipped_versions.len(), 1);
     assert_eq!(p.install_modes.len(), 1);
-    assert!(p.prerelease_updates && p.admin_packages.len() == 1 && p.theme == "dark");
+    assert!(p.prerelease_updates && p.admin_packages.len() == 1 && p.plain_packages.len() == 1 && p.theme == "dark");
     assert_eq!(p.to_json().trim_end(), fixture.trim_end(), "the fixture matches 2.0's own output");
 }
 
@@ -999,4 +999,71 @@ fn programs_start_outside_freshets_folder() {
         let r = crate::process::run_program(&cmd, &args, &mut |_| {}, Duration::from_secs(30), &std::sync::atomic::AtomicBool::new(false)).unwrap();
         assert_eq!(r.output.trim().to_lowercase(), neutral.to_string_lossy().to_lowercase());
     }
+}
+
+#[test]
+fn machine_wide_installs() {
+    // Real output of `winget list --upgrade-available --scope machine` (winget 1.30, Korean UI).
+    let output = "이름                                          장치 ID              버전        사용 가능    원본\n\
+--------------------------------------------------------------------------------------------------\n\
+DeckCraft                                     ArtCraft.DeckCraft   0.19.1      0.20.0       winget\n\
+Google Play Games                             Google.PlayGames     26.11.281.2 159.0.8140.0 winget\n\
+Microsoft Build of OpenJDK  17.0.21.1+2 (x64) Microsoft.OpenJDK.17 17.0.21.102 17.0.21.103  winget\n\
+PowerShell 7.6.10.0-x64                       Microsoft.PowerShell 7.6.10.0    7.7.0.0      winget\n\
+4 업그레이드를 사용할 수 있습니다.\n\
+1 패키지에 확인할 수 없는 버전 번호가 있습니다. 모든 결과를 보려면 --include-unknown 사용하세요.\n";
+    let ok = |output: &str, exit_code: i32| winget::interpret_machine_scope(&CommandResult { exit_code, output: output.into(), error: String::new() });
+    let keys = ok(output, 0).expect("a table is a trusted answer");
+    assert_eq!(keys, ["winget/ArtCraft.DeckCraft", "winget/Google.PlayGames", "winget/Microsoft.OpenJDK.17", "winget/Microsoft.PowerShell"]);
+    assert_eq!(ok("입력 조건과 일치하는 설치된 패키지를 찾을 수 없습니다.\n", 0), Some(vec![]), "None installed for all users is an answer");
+    assert_eq!(ok("No installed package found matching input criteria.\n", 0), Some(vec![]));
+    assert_eq!(ok(output, 0x8A150014u32 as i32), None, "A failed query leaves the scope unknown");
+    assert_eq!(ok("something unexpected\n", 0), None, "Unrecognised output leaves the scope unknown");
+    assert_eq!(winget::machine_scope_arguments(false).join(" "), "list --upgrade-available --scope machine --disable-interactivity");
+
+    let mut list = crate::list::UpdateList::from_scan(
+        vec![
+            Package { name: "DeckCraft".into(), id: "ArtCraft.DeckCraft".into(), source: "winget".into(), installed: "0.19.1".into(), available: "0.20.0".into() },
+            Package { name: "Orca".into(), id: "Orca.Orca".into(), source: "winget".into(), installed: "1".into(), available: "2".into() },
+        ],
+        &Preferences::default(),
+        &[],
+    );
+    list.mark_machine_wide(&["WINGET/artcraft.deckcraft".to_string()]);
+    assert!(list.rows[0].machine_wide && !list.rows[1].machine_wide, "Matched case-insensitively, others stay per-user");
+}
+
+#[test]
+fn machine_wide_runs_elevated_unless_turned_off() {
+    let deck = Package { name: "DeckCraft".into(), id: "ArtCraft.DeckCraft".into(), source: "winget".into(), installed: "0.19.1".into(), available: "0.20.0".into() };
+    let orca = Package { name: "Orca".into(), id: "Orca.Orca".into(), source: "winget".into(), installed: "1".into(), available: "2".into() };
+    let mut prefs = Preferences::default();
+    assert!(prefs.runs_elevated(&deck, true) && !prefs.runs_elevated(&orca, false), "Installed for all users means administrator rights by default");
+    assert!(!prefs.set_elevated(&deck, true, true), "Already on: nothing to save");
+
+    assert!(prefs.set_elevated(&deck, true, false));
+    assert!(!prefs.runs_elevated(&deck, true) && prefs.plain_packages == ["winget/ArtCraft.DeckCraft"], "Turning it off is remembered");
+    let saved = Preferences::parse(&prefs.to_json()).unwrap();
+    assert_eq!(saved.plain_packages, prefs.plain_packages, "The choice survives a save");
+    assert!(prefs.set_elevated(&deck, true, true) && prefs.plain_packages.is_empty() && prefs.admin_packages.is_empty(), "Back on: machine-wide needs no extra entry");
+
+    assert!(prefs.set_elevated(&orca, false, true) && prefs.runs_elevated(&orca, false), "A per-user app can still be set by hand");
+    assert!(prefs.set_elevated(&orca, false, false) && prefs.admin_packages.is_empty() && prefs.plain_packages.is_empty());
+
+    let old = Preferences::parse(r#"{"AdminPackages":["winget/Microsoft.WSL"]}"#).unwrap();
+    assert!(old.plain_packages.is_empty(), "Older files read without the new field");
+    let bad = Preferences::parse(r#"{"PlainPackages":["winget/X", 3, ""]}"#).unwrap();
+    assert_eq!(bad.plain_packages, ["winget/X"], "Bad entries are dropped, not fatal");
+}
+
+#[test]
+fn machine_wide_failure_advice() {
+    for code in [1603, 0x8A150049u32 as i32, 0x8A150030u32 as i32] {
+        let plain = HistoryEntry { outcome: "failed".into(), exit_code: Some(code), ..Default::default() };
+        assert!(plain.failure().unwrap().next.contains("관리자 권한으로 다시 시도"), "{code:#X}: suggest an elevated retry");
+        let elevated = HistoryEntry { elevated: true, ..plain.clone() };
+        assert_eq!(elevated.failure().unwrap().next, crate::explain::ELEVATED_STILL_FAILED, "{code:#X}: elevated already, so suggest something else");
+    }
+    let uninstall = HistoryEntry { outcome: "failed".into(), exit_code: Some(0x8A150030u32 as i32), ..Default::default() };
+    assert_eq!(uninstall.outcome_line(), "실패 · 이전 버전 제거 실패");
 }
