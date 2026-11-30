@@ -1,4 +1,5 @@
-// Colours copied from src/Freshet/Theme.cs so 2.0 keeps the 1.x look.
+// Light and dark palettes of the 2.1 look. With Windows high contrast on, every
+// colour comes from the system instead.
 export global Theme {
     in-out property <bool> dark: false;
     in-out property <bool> high-contrast: false;
@@ -13,29 +14,37 @@ export global Theme {
     in-out property <color> hc-hot-track;
     in-out property <color> hc-highlight-text;
 
-    out property <color> bg: high-contrast ? hc-window : dark ? #14181F : #F5F7FA;
-    out property <color> surface: high-contrast ? hc-window : dark ? #1C222B : #FFFFFF;
-    out property <color> surface-alt: high-contrast ? hc-control : dark ? #232A35 : #F3F6FB;
-    out property <color> alt-row: high-contrast ? hc-window : dark ? #1F252F : #FAFBFE;
-    out property <color> held-row: high-contrast ? hc-control : dark ? #262C36 : #EEF1F5;
-    out property <color> text: high-contrast ? hc-window-text : dark ? #E6EAF0 : #263445;
-    out property <color> muted: high-contrast ? hc-gray-text : dark ? #9AA6B8 : #718096;
-    out property <color> subtle: high-contrast ? hc-gray-text : dark ? #6E7A8C : #A3ACBA;
-    out property <color> border: high-contrast ? hc-window-text : dark ? #2E3744 : #E4EAF3;
-    out property <color> accent: high-contrast ? hc-highlight : dark ? #4C94FF : #3182F6;
-    out property <color> accent-text: high-contrast ? hc-hot-track : dark ? #8AB4F8 : #4169C4;
-    out property <color> accent-soft: high-contrast ? hc-window : dark ? #1E2B42 : #EAF0FF;
-    out property <color> accent-border: high-contrast ? hc-window-text : dark ? #2F4670 : #CFDBFC;
-    out property <color> selection: high-contrast ? hc-control : dark ? #22324D : #EDF2FF;
-    out property <color> focus-ring: high-contrast ? hc-highlight : dark ? #8AB4F8 : #165FC0;
+    out property <color> bg: high-contrast ? hc-window : dark ? #0E1116 : #F7F8FA;
+    out property <color> side-top: high-contrast ? hc-window : dark ? #141A24 : #EAF0FB;
+    out property <color> side-bottom: high-contrast ? hc-window : dark ? #11151B : #F3F5F9;
+    out property <color> surface: high-contrast ? hc-window : dark ? #161B22 : #FFFFFF;
+    out property <color> surface-alt: high-contrast ? hc-control : dark ? #1B212A : #F5F7FA;
+    out property <color> hover: high-contrast ? hc-control : dark ? #1A212B : #F3F6FB;
+    out property <color> held-row: high-contrast ? hc-control : dark ? #191E26 : #F6F7F9;
+    out property <color> text: high-contrast ? hc-window-text : dark ? #E7ECF3 : #18212E;
+    out property <color> muted: high-contrast ? hc-gray-text : dark ? #94A1B4 : #627083;
+    out property <color> subtle: high-contrast ? hc-gray-text : dark ? #6F7B8F : #8E99A8;
+    out property <color> border: high-contrast ? hc-window-text : dark ? #242B36 : #E4E8EE;
+    out property <color> divider: high-contrast ? hc-gray-text : dark ? #1E242D : #EEF1F5;
+    out property <color> accent: high-contrast ? hc-highlight : dark ? #4D8EFF : #2F7BF6;
+    out property <color> accent-deep: high-contrast ? hc-highlight : dark ? #3576F0 : #1D63E3;
+    out property <color> accent-text: high-contrast ? hc-hot-track : dark ? #8CB6FF : #2262D6;
+    out property <color> accent-soft: high-contrast ? hc-window : dark ? #17263F : #EAF2FF;
+    out property <color> accent-border: high-contrast ? hc-window-text : dark ? #27406A : #CBDDFC;
+    out property <color> selection: high-contrast ? hc-control : dark ? #152238 : #F0F6FF;
+    out property <color> focus-ring: high-contrast ? hc-highlight : dark ? #8CB6FF : #165FC0;
     out property <color> on-accent: high-contrast ? hc-highlight-text : #FFFFFF;
-    out property <color> warning: high-contrast ? hc-window-text : dark ? #E8B45A : #A46B14;
-    out property <color> warn-soft: high-contrast ? hc-window : dark ? #3A2E1A : #FFF4E5;
-    out property <color> success: high-contrast ? hc-window-text : dark ? #7FC2A8 : #477163;
-    out property <color> danger: high-contrast ? hc-window-text : dark ? #F28B82 : #BE4545;
-    out property <color> hero1: high-contrast ? hc-window : dark ? #1B2740 : #EDF5FF;
-    out property <color> hero2: high-contrast ? hc-window : dark ? #1F2238 : #F0F2FF;
+    out property <color> warning: high-contrast ? hc-window-text : dark ? #E2B157 : #A86A0C;
+    out property <color> warn-soft: high-contrast ? hc-window : dark ? #33291A : #FFF3DC;
+    out property <color> success: high-contrast ? hc-window-text : dark ? #4CC596 : #178A5E;
+    out property <color> success-soft: high-contrast ? hc-window : dark ? #11302A : #E3F5EC;
+    out property <color> danger: high-contrast ? hc-window-text : dark ? #F07C7C : #C93B3B;
+    out property <color> danger-soft: high-contrast ? hc-window : dark ? #3A1F23 : #FCEBEB;
+    out property <color> shadow: high-contrast ? transparent : dark ? #00000052 : #121C2D14;
 
+    // Colour changes, quick movements, slides. All zero when motion is reduced.
     out property <duration> motion: reduce-motion ? 0ms : 120ms;
+    out property <duration> quick: reduce-motion ? 0ms : 180ms;
+    out property <duration> slide: reduce-motion ? 0ms : 340ms;
     out property <string> icon-font: "Segoe Fluent Icons";
 }

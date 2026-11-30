@@ -1212,7 +1212,7 @@ dependencies = [
 
 [[package]]
 name = "feed-sign"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "freshet-core",
  "ring",
@@ -1358,7 +1358,7 @@ dependencies = [
 
 [[package]]
 name = "freshet"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "chrono",
  "freshet-core",
@@ -1375,7 +1375,7 @@ dependencies = [
 
 [[package]]
 name = "freshet-core"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "chrono",
  "regex",
