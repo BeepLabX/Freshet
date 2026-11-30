@@ -363,6 +363,8 @@ struct TestCommands {
     versions: RefCell<VecDeque<String>>,
     elevated_calls: RefCell<usize>,
     decline: RefCell<bool>,
+    /// What `installed_program` returns, call by call; `None` once empty.
+    programs: RefCell<VecDeque<Option<String>>>,
     all_users: RefCell<bool>,
     show: RefCell<String>,
     calls: RefCell<Vec<Vec<String>>>,
@@ -382,6 +384,9 @@ impl Commands for TestCommands {
     }
     fn installed_version(&self, _: &Package) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
         Ok(self.versions.borrow_mut().pop_front().unwrap_or_else(|| self.after.borrow().clone()))
+    }
+    fn installed_program(&self, _: &Package) -> Option<String> {
+        self.programs.borrow_mut().pop_front().flatten()
     }
     fn run_elevated(
         &self,
@@ -440,6 +445,51 @@ fn simulated_installer_outcomes() {
     assert_eq!(run(&storage, &fake, p).outcome, "reboot", "Reboot-needed result is recorded separately");
     *fake.fail.borrow_mut() = true;
     assert_eq!(run(&storage, &fake, p).outcome, "failed", "Process launch errors produce a finished failure record");
+}
+
+#[test]
+fn installer_that_removes_the_app_is_not_success() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = store(&dir, "removed-app");
+    let p = &packages()[0];
+    let exe = r"C:\Users\u\AppData\Local\Programs\app\App.exe".to_string();
+    let fake = TestCommands { after: RefCell::new("2.7.14".into()), ..Default::default() };
+    *fake.programs.borrow_mut() = VecDeque::from([Some(exe.clone()), None]);
+    let gone = run(&storage, &fake, p);
+    assert!(gone.outcome == "failed" && gone.exit_code == Some(0) && gone.detail.contains(&exe), "Uninstall entry at the target but program file gone: {gone:?}");
+    assert!(fs::read_to_string(&gone.log_file).unwrap().contains("[실행 파일 확인]"));
+    *fake.programs.borrow_mut() = VecDeque::from([Some(exe.clone()), Some(exe.replace("app", "app-2"))]);
+    assert_eq!(run(&storage, &fake, p).outcome, "success", "A program that moved is still there");
+    *fake.programs.borrow_mut() = VecDeque::from([None, None]);
+    assert_eq!(run(&storage, &fake, p).outcome, "success", "No program known before the update: nothing to compare");
+}
+
+#[test]
+fn known_issue_apps_are_hidden_once() {
+    let orca = Package { name: "Orca".into(), id: "StablyAI.Orca".into(), source: "winget".into(), installed: "1.4.281".into(), available: "1.4.282".into() };
+    let other = packages()[0].clone();
+    let mut prefs = Preferences::default();
+    assert!(prefs.hide_known_issues(&[other.clone(), orca.clone()]), "First sight of a known-issue app hides it");
+    assert!(prefs.hidden_packages.len() == 1 && prefs.hidden_packages[0].matches(&orca));
+    assert!(!prefs.hide_known_issues(&[orca.clone()]), "Already handled");
+    prefs.hidden_packages.clear();
+    assert!(!prefs.hide_known_issues(&[orca.clone()]) && prefs.hidden_packages.is_empty(), "An app the user unhid stays visible");
+    let back = Preferences::parse(&serde_json::to_string(&prefs).unwrap()).unwrap();
+    assert_eq!(back.known_issues_hidden, vec!["winget/StablyAI.Orca".to_string()], "The once-only mark survives a save");
+    assert!(crate::known_issues::known_issue("stablyai.orca", "WINGET").is_some() && crate::known_issues::for_package(&other).is_none());
+}
+
+#[test]
+fn installed_program_from_display_icon() {
+    use crate::icons::{InstalledIcon, installed_program};
+    let p = &packages()[0];
+    let entries = [InstalledIcon::new(p.name.clone(), p.id.clone(), r"%LOCALAPPDATA%\Programs\app\App.exe,0")];
+    let env = |k: &str| (k == "LOCALAPPDATA").then(|| r"C:\Users\u\AppData\Local".to_string());
+    let path = r"C:\Users\u\AppData\Local\Programs\app\App.exe";
+    assert_eq!(installed_program(p, &entries, env, |f| f == path).as_deref(), Some(path));
+    assert_eq!(installed_program(p, &entries, env, |_| false), None, "A missing file is no program");
+    let icon = [InstalledIcon::new(p.name.clone(), p.id.clone(), r"C:\a\app.ico")];
+    assert_eq!(installed_program(p, &icon, env, |_| true), None, "Only an .exe counts");
 }
 
 #[test]
@@ -874,7 +924,7 @@ fn fixture_is_what_2_0_writes() {
     let p = Preferences::parse(fixture).unwrap();
     assert_eq!(p.skipped_versions.len(), 1);
     assert_eq!(p.install_modes.len(), 1);
-    assert!(p.prerelease_updates && p.admin_packages.len() == 1 && p.plain_packages.len() == 1 && p.theme == "dark");
+    assert!(p.prerelease_updates && p.admin_packages.len() == 1 && p.plain_packages.len() == 1 && p.theme == "dark" && p.known_issues_hidden.len() == 1);
     assert_eq!(p.to_json().trim_end(), fixture.trim_end(), "the fixture matches 2.0's own output");
 }
 

@@ -38,6 +38,11 @@ pub fn load(packages: &[Package], cancelled: &dyn Fn() -> bool) -> Vec<Option<Ic
     result
 }
 
+/// The app's program file if it is on disk now, from its uninstall entry.
+pub fn installed_program(p: &Package) -> Option<String> {
+    freshet_core::icons::installed_program(p, &sys::read_registry(), |name| std::env::var(name).ok(), |path| std::path::Path::new(path).is_file())
+}
+
 /// 32x32 straight-alpha BGRA in, RGBA buffer out.
 fn icon(bgra: Vec<u8>) -> Icon {
     let dark_tile = needs_dark_background(&bgra);

@@ -32,5 +32,8 @@
   "PlainPackages": [
     "winget/Microsoft.PowerShell"
   ],
-  "Theme": "dark"
+  "Theme": "dark",
+  "KnownIssuesHidden": [
+    "winget/StablyAI.Orca"
+  ]
 }

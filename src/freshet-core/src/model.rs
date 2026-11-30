@@ -299,6 +299,9 @@ pub struct Preferences {
     pub plain_packages: Vec<String>,
     /// "system" follows Windows; "light" or "dark" fixes the look.
     pub theme: String,
+    /// `source/id` of apps hidden once for a known issue, so an app the user
+    /// unhid stays visible.
+    pub known_issues_hidden: Vec<String>,
 }
 
 impl Default for Preferences {
@@ -316,6 +319,7 @@ impl Default for Preferences {
             admin_packages: Vec::new(),
             plain_packages: Vec::new(),
             theme: "system".into(),
+            known_issues_hidden: Vec::new(),
         }
     }
 }
@@ -351,6 +355,8 @@ struct RawPreferences {
     plain_packages: Option<Vec<serde_json::Value>>,
     #[serde(default)]
     theme: Option<serde_json::Value>,
+    #[serde(default)]
+    known_issues_hidden: Option<Vec<serde_json::Value>>,
 }
 
 fn lenient<T: serde::de::DeserializeOwned>(values: Option<Vec<serde_json::Value>>, valid: impl Fn(&T) -> bool) -> Vec<T> {
@@ -438,7 +444,26 @@ impl Preferences {
             admin_packages: lenient(raw.admin_packages, |v: &String| !v.trim().is_empty()),
             plain_packages: lenient(raw.plain_packages, |v: &String| !v.trim().is_empty()),
             theme: raw.theme.as_ref().and_then(|v| v.as_str()).filter(|v| matches!(*v, "system" | "light" | "dark")).unwrap_or("system").into(),
+            known_issues_hidden: lenient(raw.known_issues_hidden, |v: &String| !v.trim().is_empty()),
         })
+    }
+
+    /// Hides each listed app with a known issue the first time it shows up.
+    /// Returns whether anything changed.
+    pub fn hide_known_issues(&mut self, packages: &[Package]) -> bool {
+        let mut changed = false;
+        for p in packages {
+            let key = p.hold_key();
+            if crate::known_issues::for_package(p).is_none() || self.known_issues_hidden.iter().any(|k| same_name(k, &key)) {
+                continue;
+            }
+            if !self.hidden_packages.iter().any(|h| h.matches(p)) {
+                self.hidden_packages.push(HiddenPackage { name: p.name.clone(), id: p.id.clone(), source: p.source.clone() });
+            }
+            self.known_issues_hidden.push(key);
+            changed = true;
+        }
+        changed
     }
 
     /// The installer mode for `p`: its remembered choice, else the global setting.

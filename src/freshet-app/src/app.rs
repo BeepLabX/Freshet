@@ -614,7 +614,7 @@ impl App {
     }
 
     fn render_hidden(&self) {
-        let rows: Vec<HiddenRow> = self.prefs.hidden_packages.iter().map(|h| HiddenRow { name: s(&h.name), id: s(&h.id), source: s(&h.source) }).collect();
+        let rows: Vec<HiddenRow> = self.prefs.hidden_packages.iter().map(|h| HiddenRow { name: s(&h.name), id: s(&h.id), source: s(&h.source), note: s(freshet_core::known_issues::known_issue(&h.id, &h.source).map_or("", |k| k.note)) }).collect();
         self.ui.global::<Hidden>().set_rows(ModelRc::new(VecModel::from(rows)));
     }
 
@@ -700,6 +700,9 @@ impl App {
             Ok((scan, command)) => {
                 // A newer version than the one skipped shows again.
                 let pruned = self.prefs.prune_skips(&scan.packages);
+                // An app whose update is known to break it is hidden once; unhiding sticks.
+                let newly_hidden: Vec<String> = scan.packages.iter().filter(|p| freshet_core::known_issues::for_package(p).is_some() && !self.prefs.hidden_packages.iter().any(|h| h.matches(p))).map(|p| p.name.clone()).collect();
+                let auto_hidden = self.prefs.hide_known_issues(&scan.packages);
                 self.list = UpdateList::from_scan(scan.packages, &self.prefs, &self.history);
                 if let Some(keys) = &scan.machine_wide {
                     self.list.mark_machine_wide(keys);
@@ -713,8 +716,11 @@ impl App {
                     }
                 }
                 self.prefs.last_scan = Local::now().format("마지막 조회  %m.%d %H:%M").to_string();
-                if !self.options.preview || pruned {
+                if !self.options.preview || pruned || auto_hidden {
                     self.save_prefs();
+                }
+                if auto_hidden {
+                    self.render_hidden();
                 }
                 u.set_last_scan(s(&self.prefs.last_scan));
                 u.set_winget_missing(false);
@@ -724,6 +730,9 @@ impl App {
                 } else {
                     format!("일부 원본 조회에 문제가 있습니다 (0x{:08X}). 실행 로그를 확인하세요.", command.exit_code as u32)
                 };
+                if auto_hidden && !newly_hidden.is_empty() {
+                    status.push_str(&format!(" · 업데이트하면 문제가 생기는 {}을(를) 숨겼습니다. 숨김 목록에서 이유를 확인하세요.", newly_hidden.join(", ")));
+                }
                 if scan.skipped > 0 {
                     status.push_str(&format!(" · 정보가 잘린 {}개 항목은 안전하게 제외했습니다.", scan.skipped));
                 }

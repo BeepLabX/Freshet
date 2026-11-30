@@ -5,6 +5,7 @@ pub mod explain;
 #[cfg(feature = "net")]
 pub mod feed;
 pub mod icons;
+pub mod known_issues;
 pub mod list;
 pub mod metadata;
 pub mod model;

@@ -1,12 +1,13 @@
 //! Everything the window asks of the outside world, behind one trait so the
 //! preview build and CI can run the real UI without running winget.
 
+use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use freshet_core::engine::Commands;
 use freshet_core::metadata::{Cancelled, DownloadMetadata, SizeEstimate};
-use freshet_core::model::Package;
+use freshet_core::model::{InstallUi, Package};
 use freshet_core::process::Winget;
 use freshet_core::winget::{CommandResult, Scan};
 
@@ -48,8 +49,28 @@ fn ui_language() -> String {
     std::env::var("LANG").unwrap_or_default()
 }
 
+/// winget, plus the program-file check that only the app can make: it reads
+/// the registry and the disk.
+struct Installed(Winget);
+
+impl Commands for Installed {
+    fn run(&self, args: &[String], progress: &mut dyn FnMut(&str), timeout: Duration, cancel: &AtomicBool) -> Result<CommandResult, BoxError> {
+        self.0.run(args, progress, timeout, cancel)
+    }
+    fn run_elevated(&self, p: &Package, ui: InstallUi, all_users: bool, log: &Path, progress: &mut dyn FnMut(&str), timeout: Duration) -> Result<CommandResult, BoxError> {
+        self.0.run_elevated(p, ui, all_users, log, progress, timeout)
+    }
+    fn installed_version(&self, p: &Package) -> Result<String, BoxError> {
+        self.0.installed_version(p)
+    }
+    fn installed_program(&self, p: &Package) -> Option<String> {
+        icons::installed_program(p)
+    }
+}
+
 pub struct Real {
     winget: Winget,
+    commands: Installed,
     metadata: DownloadMetadata,
     #[cfg(feature = "net")]
     head: freshet_core::net::HttpHead,
@@ -59,6 +80,7 @@ impl Real {
     pub fn new(root: std::path::PathBuf) -> Self {
         Self {
             winget: Winget,
+            commands: Installed(Winget),
             metadata: DownloadMetadata::new(Some(root), machine_context()),
             #[cfg(feature = "net")]
             head: Default::default(),
@@ -82,7 +104,7 @@ impl Backend for Real {
     }
 
     fn commands(&self) -> &dyn Commands {
-        &self.winget
+        &self.commands
     }
 
     fn estimate(&self, p: &Package, cancel: &AtomicBool) -> Result<SizeEstimate, Cancelled> {
