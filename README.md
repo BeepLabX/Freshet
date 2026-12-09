@@ -8,7 +8,7 @@ winget으로 Windows 앱을 골라서 업데이트하고, 실제로 적용됐는
 
 ## 설치
 
-Windows 10/11 x64와 [winget](https://learn.microsoft.com/windows/package-manager/winget/)이 필요합니다. [Releases](../../releases)에서 `Freshet-<버전>-win-x64.msi`를 받아 실행합니다. 모든 사용자용으로 `C:\Program Files\Freshet`에 설치되며(관리자 승인 1회), 시작 메뉴에 바로 가기가 생깁니다. 설치 폴더는 관리자만 고칠 수 있어, Freshet이 관리자 권한으로 실행될 때 다른 프로그램이 바꿔치기할 수 없습니다.
+Windows 10/11 x64와 [winget](https://learn.microsoft.com/windows/package-manager/winget/)이 필요합니다. [Releases](../../releases)에서 `Freshet-<버전>-win-x64.msi`를 받아 실행합니다. 설치 마법사에서 사용권에 동의하고 ‘설치’를 누르면 모든 사용자용으로 `C:\Program Files\Freshet`에 설치되며(관리자 승인 1회), 시작 메뉴에 바로 가기가 생깁니다. 마지막 화면의 ‘Freshet 실행’(기본 선택)은 Freshet을 일반 권한으로 시작합니다. 설치 폴더는 관리자만 고칠 수 있어, Freshet이 관리자 권한으로 실행될 때 다른 프로그램이 바꿔치기할 수 없습니다.
 
 설치 파일에는 코드 서명이 없어 SmartScreen 경고가 나타날 수 있고, UAC 확인 창에는 ‘알 수 없는 게시자’로 표시됩니다. 배포 페이지 설명에 적힌 SHA-256으로 파일을 확인할 수 있습니다. 관리자 권한이 필요한 앱 설치 프로그램은 패키지마다 사용자 계정 컨트롤(UAC) 확인 창을 표시할 수 있습니다. Freshet이 관리자 권한으로 설치하는 앱은 시작할 때 UAC 확인 창이 한 번 뜹니다.
 

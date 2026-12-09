@@ -23,9 +23,20 @@ $work = [IO.Directory]::CreateDirectory((Join-Path $root ('.work/msi/' + [guid]:
 $notices = Join-Path $work 'THIRD-PARTY-NOTICES.txt'
 python -I (Join-Path $root 'scripts/rust-notices.py') $notices
 if ($LASTEXITCODE) { throw 'Rust notices failed' }
+# The wizard pages; the extension's version is pinned like the CLI's.
+$ui = 'WixToolset.UI.wixext/5.0.2'
+& $Wix extension add -g $ui
+if ($LASTEXITCODE) { throw 'WiX UI extension install failed' }
+# The licence page shows LICENSE as RTF; \uN? keeps non-ASCII characters.
+$licenseRtf = Join-Path $work 'License.rtf'
+$body = (Get-Content -LiteralPath (Join-Path $root 'LICENSE') -Raw).TrimEnd() -replace '\r?\n', "`n"
+$escaped = -join ($body.ToCharArray() | ForEach-Object {
+    if ($_ -eq "`n") { "\par`n" } elseif ('\{}'.Contains($_)) { "\$_" } elseif ([int]$_ -gt 127) { "\u$(([int]$_ + 32768) % 65536 - 32768)?" } else { $_ }
+})
+[IO.File]::WriteAllText($licenseRtf, "{\rtf1\ansi\deff0{\fonttbl{\f0 Segoe UI;}}\fs18 $escaped\par}", [Text.Encoding]::ASCII)
 $name = "Freshet-$version-win-x64.msi"
 $msi = Join-Path $OutDir $name
-& $Wix build (Join-Path $root 'release/Freshet.wxs') -arch x64 -d "Root=$root" -d "Exe=$Exe" -d "Notices=$notices" -d "Version=$version" -intermediateFolder $work -pdbtype none -o $msi
+& $Wix build (Join-Path $root 'release/Freshet.wxs') -arch x64 -culture ko-KR -ext $ui -d "Root=$root" -d "Exe=$Exe" -d "Notices=$notices" -d "Version=$version" -d "LicenseRtf=$licenseRtf" -intermediateFolder $work -pdbtype none -o $msi
 if ($LASTEXITCODE) { throw 'WiX build failed' }
 $assets = @()
 if ($LegacyFeed) {
