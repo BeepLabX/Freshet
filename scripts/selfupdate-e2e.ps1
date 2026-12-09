@@ -182,17 +182,36 @@ $log = Join-Path $env:TEMP 'remove-per-user-elevated.txt'
 cmd /c "`"$app`" --remove-per-user-test > `"$log`" 2>&1"
 Write-Output "[elevated] exit $LASTEXITCODE`n$(Get-Content $log -Raw)"
 if (-not (Test-Path "$legacy/Update.exe")) { $failures += 'an elevated start removed the per-user copy' }
-# A normal-user token (runas /trustlevel): this one removes it.
-$log = Join-Path $env:TEMP 'remove-per-user-normal.txt'
-Remove-Item $log -ErrorAction SilentlyContinue
-$cmd = Join-Path $env:TEMP 'remove-per-user.cmd'
-[IO.File]::WriteAllText($cmd, "`"$app`" --remove-per-user-test > `"$log`" 2>&1`r`n")
-Start-Process "$env:SystemRoot\System32\runas.exe" -ArgumentList '/trustlevel:0x20000', "`"$cmd`"" -Wait
-$deadline = (Get-Date).AddMinutes(2)
-while (-not ((Test-Path $log) -and (Get-Content $log -Raw) -match 'removed') -and (Get-Date) -lt $deadline) { Start-Sleep 2 }
-Write-Output "[normal] $(if (Test-Path $log) { Get-Content $log -Raw } else { 'no output' })"
-whoami /groups | Select-String 'Mandatory|Administrators' | Out-Host
-if (Test-Path $legacy) { $failures += 'a normal start of the MSI copy left the 2.2.x per-user copy behind' }
+# A normal start removes it. The runner is an administrator with UAC off, so every
+# process it starts is elevated (runas /trustlevel too): use a throwaway standard
+# account, which lays out its own 2.2.x copy and runs the check in its own profile.
+$name = 'freshet-e2e'
+$pw = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(24)) + 'aA1!'
+$machine = [ADSI]"WinNT://$env:COMPUTERNAME"
+$account = $machine.Create('User', $name)
+$account.SetPassword($pw)
+$account.SetInfo()
+([ADSI]"WinNT://$env:COMPUTERNAME/Users,group").Add($account.Path)
+$out = 'C:\Users\Public\freshet-e2e'
+New-Item -ItemType Directory $out -Force | Out-Null
+icacls $out /grant "${name}:(OI)(CI)M" | Out-Null
+$log = Join-Path $out 'log.txt'
+$cmd = Join-Path $out 'run.cmd'
+[IO.File]::WriteAllText($cmd, (@(
+    '@echo off'
+    'mkdir "%LOCALAPPDATA%\BeepLabX.Freshet\current"'
+    'copy /y "%SystemRoot%\System32\whoami.exe" "%LOCALAPPDATA%\BeepLabX.Freshet\Update.exe" >nul'
+    "`"$app`" --remove-per-user-test > `"$log`" 2>&1"
+    "if exist `"%LOCALAPPDATA%\BeepLabX.Freshet`" (echo per-user copy: left>>`"$log`") else (echo per-user copy: gone>>`"$log`")"
+) -join "`r`n") + "`r`n")
+$cred = [pscredential]::new($name, (ConvertTo-SecureString $pw -AsPlainText -Force))
+Start-Process "$env:SystemRoot\System32\cmd.exe" -ArgumentList '/c', "`"$cmd`"" -Credential $cred -LoadUserProfile -WorkingDirectory $out -Wait
+$result = if (Test-Path $log) { Get-Content $log -Raw } else { 'no output' }
+Write-Output "[standard user] $result"
+if ($result -notmatch 'elevated false' -or $result -notmatch 'removed true' -or $result -notmatch 'per-user copy: gone') {
+    $failures += 'a normal start of the MSI copy left the 2.2.x per-user copy behind'
+}
+$machine.Delete('User', $name)
 Remove-Item $legacy -Recurse -Force -ErrorAction SilentlyContinue
 # --- C: uninstall leaves no files behind ------------------------------------------
 Msiexec @('/x', (Get-ChildItem "$work/new" -Filter '*.msi')[0].FullName, '/qn', '/norestart')
