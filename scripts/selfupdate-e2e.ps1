@@ -201,6 +201,9 @@ $log = Join-Path $out 'log.txt'
 # -Credential passes this runner's environment, so %LOCALAPPDATA% would be ours.
 $run = Join-Path $out 'run.ps1'
 [IO.File]::WriteAllText($run, @"
+# The profile variables a real logon sets (Start-Process -Credential hands over the runner's).
+`$userHome = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\`$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)").ProfileImagePath
+`$env:USERPROFILE = `$userHome; `$env:APPDATA = "`$userHome\AppData\Roaming"; `$env:LOCALAPPDATA = "`$userHome\AppData\Local"; `$env:TEMP = `$env:TMP = "`$userHome\AppData\Local\Temp"
 `$legacy = Join-Path ([Environment]::GetFolderPath('LocalApplicationData', 'DoNotVerify')) 'BeepLabX.Freshet'
 New-Item -ItemType Directory "`$legacy\current" -Force | Out-Null
 Copy-Item "`$env:SystemRoot\System32\whoami.exe" "`$legacy\Update.exe" -Force
