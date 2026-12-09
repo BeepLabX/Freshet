@@ -110,6 +110,38 @@ pub fn show_arguments(p: &Package) -> Vec<String> {
     ["show", "--id", &p.id, "--exact", "--source", &p.source, "--version", &p.available, "--disable-interactivity"].iter().map(|s| s.to_string()).collect()
 }
 
+pub(crate) fn default_catalog_name(source: &str) -> Option<&'static str> {
+    ["winget", "msstore"].into_iter().find(|name| table::same_name(source, name))
+}
+
+pub fn source_export_arguments(name: &str) -> Vec<String> {
+    ["source", "export", "--name", name, "--disable-interactivity"].into_iter().map(str::to_owned).collect()
+}
+
+/// A source's display name can be reused for a different catalog.
+pub fn is_default_catalog(name: &str, result: &CommandResult) -> bool {
+    if result.exit_code != 0 {
+        return false;
+    }
+    let Ok(source) = serde_json::from_str::<serde_json::Value>(&result.output) else {
+        return false;
+    };
+    let (kind, url, id, data) = match name {
+        "winget" => ("Microsoft.PreIndexed.Package", "https://cdn.winget.microsoft.com/cache", "Microsoft.Winget.Source_8wekyb3d8bbwe", "Microsoft.Winget.Source_8wekyb3d8bbwe"),
+        "msstore" => ("Microsoft.Rest", "https://storeedgefd.dsx.mp.microsoft.com/v9.0", "StoreEdgeFD", ""),
+        _ => return false,
+    };
+    source["Name"] == name
+        && source["Type"] == kind
+        && source["Arg"] == url
+        && source["Identifier"] == id
+        && source["Data"] == data
+        && source["TrustLevel"].as_array().is_some_and(|levels| {
+            levels.iter().any(|v| v == "Trusted")
+                && (name == "msstore" || levels.iter().any(|v| v == "StoreOrigin"))
+        })
+}
+
 static INSTALLER_TYPE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?im)^[ \t]*(?:Installer[ \t]+Type|설치[ \t]*관리자[ \t]*유형)[ \t]*:[ \t]*([A-Za-z0-9]+)").unwrap()
 });

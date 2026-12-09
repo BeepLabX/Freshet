@@ -23,22 +23,17 @@ export component Spinner inherits Path {
     accessible-role: none;
 }
 
-// A check in a filled circle that pops in when it appears.
+// A check in a filled circle.
 export component DoneMark inherits Rectangle {
     in property <length> size: 16px;
     in property <color> tint: Theme.success;
-    property <bool> shown;
-    init => { shown = true; }
     width: size;
     height: size;
     Rectangle {
-        width: root.shown ? root.size : root.size * 0.3;
-        height: self.width;
+        width: root.size;
+        height: root.size;
         border-radius: self.width / 2;
         background: root.tint;
-        opacity: root.shown ? 1 : 0;
-        animate width { duration: Theme.slide * 1.3; easing: ease-out-back; }
-        animate opacity { duration: Theme.quick; }
         Path {
             width: 100%; height: 100%;
             viewbox-width: 16; viewbox-height: 16;
@@ -65,40 +60,34 @@ export component Button inherits Rectangle {
     accessible-action-default => { if (enabled) { clicked(); } }
     forward-focus: focus;
 
-    min-width: content.preferred-width + (small ? 22px : 30px);
+    min-width: content.preferred-width + (small ? 20px : 24px);
     preferred-width: self.min-width;
     horizontal-stretch: 0;
-    height: small ? 30px : 38px;
+    height: small ? 28px : 32px;
     opacity: enabled ? 1 : 0.5;
 
     face := Rectangle {
         width: 100%; height: 100%;
-        // Lifts a pixel under the pointer.
-        y: root.enabled && touch.has-hover && !touch.pressed ? -1px : 0;
-        animate y { duration: Theme.quick; easing: ease-out; }
-        border-radius: root.small ? 8px : 10px;
+        border-radius: 4px;
         border-width: root.primary && !Theme.high-contrast ? 0 : 1px;
-        border-color: root.enabled && touch.has-hover ? Theme.accent-border : Theme.border;
-        animate border-color { duration: Theme.motion; }
+        border-color: Theme.border-control;
         background: !root.enabled ? Theme.surface-alt
-            : root.primary ? @linear-gradient(180deg, (touch.pressed ? Theme.accent-deep : Theme.accent) 0%, Theme.accent-deep 100%)
-            : touch.pressed ? Theme.hover : Theme.surface;
-        drop-shadow-color: root.primary ? Theme.accent.with-alpha(Theme.high-contrast ? 0 : 0.3) : Theme.shadow;
-        drop-shadow-blur: !root.enabled ? 0 : root.primary ? (touch.has-hover ? 18px : 12px) : 2px;
-        drop-shadow-offset-y: !root.enabled ? 0 : root.primary ? (touch.has-hover ? 6px : 4px) : 1px;
+            : root.primary ? (touch.pressed ? Theme.accent-pressed : touch.has-hover ? Theme.accent-hover : Theme.accent)
+            : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : Theme.surface;
+        animate background { duration: Theme.motion; }
 
         content := HorizontalLayout {
-            alignment: center; spacing: 7px;
+            alignment: center; spacing: 6px;
             if root.busy: Spinner { y: (parent.height - self.height) / 2; color: root.primary ? Theme.on-accent : Theme.accent; }
             if root.glyph != "" && !root.busy: Text {
-                text: root.glyph; font-family: Theme.icon-font; font-size: root.small ? 12px : 14px; accessible-role: none;
+                text: root.glyph; font-family: Theme.icon-font; font-size: root.small ? 12px : 13px; accessible-role: none;
                 color: root.primary && root.enabled ? Theme.on-accent : Theme.muted;
                 vertical-alignment: center;
             }
             Text {
                 text: root.text;
                 font-size: root.small ? 12px : 13px;
-                font-weight: 700;
+                font-weight: root.primary ? 600 : 400;
                 color: root.primary && root.enabled ? Theme.on-accent : Theme.text;
                 vertical-alignment: center;
                 accessible-role: none;
@@ -120,8 +109,8 @@ export component Button inherits Rectangle {
     }
     Rectangle {
         visible: focus.has-focus;
-        x: -3px; y: face.y - 3px; width: parent.width + 6px; height: parent.height + 6px;
-        border-radius: face.border-radius + 3px;
+        x: -2px; y: -2px; width: parent.width + 4px; height: parent.height + 4px;
+        border-radius: face.border-radius + 2px;
         border-width: 2px; border-color: Theme.focus-ring;
     }
 }
@@ -141,28 +130,26 @@ export component Check inherits Rectangle {
     accessible-action-default => { if (enabled) { toggled(); } }
     forward-focus: focus;
 
-    width: 20px; height: 20px;
-    border-radius: 6px;
+    width: 18px; height: 18px;
+    border-radius: 4px;
     border-width: state == 0 ? 1.5px : 0;
-    border-color: enabled && touch.has-hover ? Theme.accent : Theme.muted.with-alpha(Theme.high-contrast ? 1 : 0.55);
-    background: state == 0 ? Theme.surface : Theme.accent;
-    animate background, border-color { duration: Theme.quick; }
+    border-color: enabled && touch.has-hover ? Theme.text : Theme.subtle;
+    background: state == 0 ? (enabled && touch.has-hover ? Theme.hover : Theme.surface) : Theme.accent;
+    animate background, border-color { duration: Theme.motion; }
     opacity: enabled ? 1 : 0.45;
 
-    // The tick grows past full size and settles.
     Path {
-        width: root.state == 1 ? 20px : 7px;
-        height: self.width;
+        width: 18px;
+        height: 18px;
         opacity: root.state == 1 ? 1 : 0;
-        animate width { duration: Theme.slide; easing: ease-out-back; }
-        animate opacity { duration: Theme.quick; }
-        viewbox-width: 20; viewbox-height: 20;
-        commands: "M 5.6 10.3 L 8.6 13.2 L 14.4 7.1";
-        stroke: Theme.on-accent; stroke-width: 2.2px; fill: transparent;
+        animate opacity { duration: Theme.motion; }
+        viewbox-width: 18; viewbox-height: 18;
+        commands: "M 4.5 9.2 L 7.6 12.2 L 13.5 6.0";
+        stroke: Theme.on-accent; stroke-width: 2px; fill: transparent;
     }
     Rectangle {
-        width: root.state == 2 ? 9px : 0; height: 2px; border-radius: 1px; background: Theme.on-accent;
-        animate width { duration: Theme.quick; easing: ease-out; }
+        width: root.state == 2 ? 8px : 0; height: 2px; border-radius: 1px; background: Theme.on-accent;
+        animate width { duration: Theme.motion; easing: ease-out; }
     }
     touch := TouchArea {
         x: -8px; y: -8px; width: parent.width + 16px; height: parent.height + 16px;
@@ -181,7 +168,7 @@ export component Check inherits Rectangle {
     Rectangle {
         visible: focus.has-focus;
         x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px;
-        border-radius: 8px; border-width: 2px; border-color: Theme.focus-ring;
+        border-radius: 6px; border-width: 2px; border-color: Theme.focus-ring;
     }
 }
 
@@ -200,25 +187,24 @@ export component Toggle inherits Rectangle {
     accessible-action-default => { if (enabled) { toggled(); } }
     forward-focus: focus;
 
-    width: 42px; height: 24px;
-    border-radius: 12px;
-    border-width: 1.5px;
-    border-color: checked ? Theme.accent : Theme.muted.with-alpha(Theme.high-contrast ? 1 : 0.6);
-    background: checked ? Theme.accent : touch.has-hover && enabled ? Theme.hover : transparent;
-    animate background, border-color { duration: Theme.quick; }
+    width: 40px; height: 20px;
+    border-radius: 10px;
+    border-width: checked && !Theme.high-contrast ? 0 : 1px;
+    border-color: checked ? Theme.accent : touch.has-hover && enabled ? Theme.text : Theme.subtle;
+    background: checked ? (touch.pressed && enabled ? Theme.accent-pressed : touch.has-hover && enabled ? Theme.accent-hover : Theme.accent)
+        : touch.pressed && enabled ? Theme.pressed : touch.has-hover && enabled ? Theme.hover : transparent;
+    animate background, border-color { duration: Theme.motion; }
     opacity: enabled ? 1 : 0.45;
 
     knob := Rectangle {
-        // Stretches while pressed, then slides with a little overshoot.
-        width: (touch.pressed ? 4px : 0) + (root.checked ? 14px : 12px);
-        height: root.checked ? 14px : 12px;
-        x: root.checked ? parent.width - self.width - 5px : 5px;
+        width: 12px;
+        height: 12px;
+        x: root.checked ? parent.width - self.width - 4px : 4px;
         y: (parent.height - self.height) / 2;
-        border-radius: self.height / 2;
+        border-radius: 6px;
         background: root.checked ? Theme.on-accent : Theme.muted;
-        animate x { duration: Theme.slide; easing: cubic-bezier(0.3, 1.45, 0.5, 1); }
-        animate width, height { duration: Theme.quick; easing: ease-out; }
-        animate background { duration: Theme.quick; }
+        animate x { duration: Theme.quick; easing: ease-out; }
+        animate background { duration: Theme.motion; }
     }
     touch := TouchArea {
         enabled: root.enabled;
@@ -236,11 +222,11 @@ export component Toggle inherits Rectangle {
     Rectangle {
         visible: focus.has-focus;
         x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px;
-        border-radius: 15px; border-width: 2px; border-color: Theme.focus-ring;
+        border-radius: 13px; border-width: 2px; border-color: Theme.focus-ring;
     }
 }
 
-// One choice out of a few, with a sliding knob behind the chosen one.
+// One choice out of a few, with a flat indicator behind the chosen one.
 export component Segmented inherits Rectangle {
     in property <[string]> options;
     in property <[string]> glyphs;
@@ -254,27 +240,26 @@ export component Segmented inherits Rectangle {
     accessible-label: label;
     forward-focus: focus;
 
-    width: item * options.length + 6px;
-    height: 36px;
-    border-radius: 10px;
+    width: item * options.length + 4px;
+    height: 32px;
+    border-radius: 4px;
     border-width: 1px;
     border-color: Theme.border;
     background: Theme.surface-alt;
     opacity: enabled ? 1 : 0.5;
 
     Rectangle {
-        x: 3px + root.selected * root.item; y: 3px;
-        width: root.item; height: parent.height - 6px;
-        border-radius: 7px;
+        x: 2px + root.selected * root.item; y: 2px;
+        width: root.item; height: parent.height - 4px;
+        border-radius: 3px;
         background: Theme.surface;
-        border-width: Theme.high-contrast ? 2px : 0;
-        border-color: Theme.accent;
-        drop-shadow-blur: 4px; drop-shadow-offset-y: 1px; drop-shadow-color: Theme.shadow.with-alpha(Theme.high-contrast ? 0 : 0.2);
-        animate x { duration: Theme.slide; easing: cubic-bezier(0.2, 0.9, 0.25, 1); }
+        border-width: Theme.high-contrast ? 2px : 1px;
+        border-color: Theme.high-contrast ? Theme.accent : Theme.border;
+        animate x { duration: Theme.quick; easing: ease-out; }
     }
     for o[i] in root.options: Rectangle {
-        x: 3px + i * root.item; y: 3px;
-        width: root.item; height: parent.height - 6px;
+        x: 2px + i * root.item; y: 2px;
+        width: root.item; height: parent.height - 4px;
         accessible-role: radio-button;
         accessible-label: o;
         accessible-checkable: true;
@@ -284,14 +269,14 @@ export component Segmented inherits Rectangle {
             alignment: center; spacing: 6px;
             if root.glyphs[i] != "": Text {
                 text: root.glyphs[i]; font-family: Theme.icon-font; font-size: 13px; accessible-role: none;
-                color: i == root.selected ? Theme.accent-text : Theme.muted; vertical-alignment: center;
+                color: i == root.selected ? Theme.text : Theme.muted; vertical-alignment: center;
             }
             Text {
                 text: o; font-size: 13px; accessible-role: none;
-                font-weight: i == root.selected ? 700 : 500;
+                font-weight: i == root.selected ? 600 : 400;
                 color: i == root.selected ? Theme.text : Theme.muted;
                 vertical-alignment: center;
-                animate color { duration: Theme.quick; }
+                animate color { duration: Theme.motion; }
             }
         }
         TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.picked(i); } }
@@ -308,28 +293,29 @@ export component Segmented inherits Rectangle {
     Rectangle {
         visible: focus.has-focus;
         x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px;
-        border-radius: 13px; border-width: 2px; border-color: Theme.focus-ring;
+        border-radius: 7px; border-width: 2px; border-color: Theme.focus-ring;
     }
 }
 
-// Status as a soft pill. kind: 0 muted, 1 accent, 2 warning, 3 success, 4 danger.
-// state: 0 plain, 1 running (spinner), 2 just finished (check pops in).
+// Status tag for exceptions, active work and history outcomes.
+// kind: 0 muted, 1 accent, 2 warning, 3 success, 4 danger.
+// state: 0 plain, 1 running (spinner), 2 just finished (check).
 export component StatusPill inherits Rectangle {
     in property <string> text;
     in property <int> kind;
     in property <int> state;
     property <color> fg: kind == 1 ? Theme.accent-text : kind == 2 ? Theme.warning : kind == 3 ? Theme.success : kind == 4 ? Theme.danger : Theme.muted;
-    height: 24px;
-    border-radius: 12px;
-    border-width: Theme.high-contrast ? 1px : 0;
-    border-color: fg;
+    height: 22px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: Theme.high-contrast ? fg : kind == 0 ? Theme.border : fg.with-alpha(0.28);
     background: kind == 1 ? Theme.accent-soft : kind == 2 ? Theme.warn-soft : kind == 3 ? Theme.success-soft : kind == 4 ? Theme.danger-soft : Theme.surface-alt;
-    animate background { duration: Theme.slide; }
+    animate background { duration: Theme.quick; }
     HorizontalLayout {
-        padding-left: root.state == 0 ? 10px : 7px; padding-right: 10px; spacing: 6px;
-        if root.state == 1: Spinner { y: (parent.height - self.height) / 2; size: 13px; color: root.fg; }
-        if root.state == 2: DoneMark { y: (parent.height - self.height) / 2; size: 15px; }
-        Text { text: root.text; font-size: 12px; font-weight: 500; color: root.fg; vertical-alignment: center; overflow: elide; accessible-role: none; }
+        padding-left: root.state == 0 ? 8px : 6px; padding-right: 8px; spacing: 5px;
+        if root.state == 1: Spinner { y: (parent.height - self.height) / 2; size: 12px; color: root.fg; }
+        if root.state == 2: DoneMark { y: (parent.height - self.height) / 2; size: 14px; }
+        Text { text: root.text; font-size: 11px; font-weight: 600; color: root.fg; vertical-alignment: center; overflow: elide; accessible-role: none; }
     }
 }
 
@@ -347,30 +333,31 @@ export component NavItem inherits Rectangle {
     accessible-action-default => { clicked(); }
     forward-focus: focus;
 
-    height: 40px;
-    border-radius: 9px;
-    // The active item's highlight is the sidebar's sliding pill.
-    background: !active && touch.has-hover ? Theme.hover : transparent;
+    height: 36px;
+    border-radius: 6px;
+    border-width: active && Theme.high-contrast ? 2px : 0;
+    border-color: Theme.accent;
+    background: active ? Theme.nav-active : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : transparent;
     animate background { duration: Theme.motion; }
 
     HorizontalLayout {
-        padding-left: 12px; padding-right: 10px; spacing: 11px;
+        padding-left: 12px; padding-right: 10px; spacing: 10px;
         Text {
-            width: 18px; text: root.glyph; font-family: Theme.icon-font; font-size: 15px; accessible-role: none;
-            color: root.active ? Theme.accent : Theme.muted;
+            width: 16px; text: root.glyph; font-family: Theme.icon-font; font-size: 14px; accessible-role: none;
+            color: root.active ? Theme.text : Theme.muted;
             vertical-alignment: center; horizontal-alignment: center;
-            animate color { duration: Theme.quick; }
+            animate color { duration: Theme.motion; }
         }
         Text {
-            text: root.text; font-size: 13px; font-weight: root.active ? 700 : 500;
-            color: root.active ? Theme.accent-text : Theme.muted; vertical-alignment: center;
+            text: root.text; font-size: 13px; font-weight: root.active ? 600 : 400;
+            color: root.active ? Theme.text : Theme.muted; vertical-alignment: center;
             horizontal-stretch: 1;
-            animate color { duration: Theme.quick; }
+            animate color { duration: Theme.motion; }
         }
         if root.badge != "": Rectangle {
-            width: max(24px, badge-text.preferred-width + 14px); height: 20px; y: (parent.height - self.height) / 2;
-            border-radius: 10px; background: Theme.accent;
-            badge-text := Text { text: root.badge; font-size: 11px; font-weight: 700; color: Theme.on-accent; }
+            width: max(22px, badge-text.preferred-width + 12px); height: 20px; y: (parent.height - self.height) / 2;
+            border-radius: 10px; background: Theme.surface-alt; border-width: 1px; border-color: Theme.border;
+            badge-text := Text { text: root.badge; font-size: 11px; font-weight: 600; color: root.active ? Theme.text : Theme.muted; }
         }
     }
     touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
@@ -389,12 +376,9 @@ export component NavItem inherits Rectangle {
 
 export component Card inherits Rectangle {
     background: Theme.surface;
-    border-radius: 12px;
+    border-radius: 8px;
     border-width: 1px;
     border-color: Theme.border;
-    drop-shadow-color: Theme.shadow;
-    drop-shadow-blur: 20px;
-    drop-shadow-offset-y: 5px;
 }
 
 export component SearchBox inherits Rectangle {
@@ -405,27 +389,27 @@ export component SearchBox inherits Rectangle {
     callback edited(string);
 
     forward-focus: input;
-    height: 38px;
-    border-radius: 10px;
-    border-width: input.has-focus ? 2px : 1px;
-    border-color: input.has-focus ? Theme.focus-ring : touch.has-hover ? Theme.accent-border : Theme.border;
-    animate border-color { duration: Theme.motion; }
+    height: 32px;
+    border-radius: 4px;
+    clip: true;
+    border-width: input.has-focus && Theme.high-contrast ? 2px : 1px;
+    border-color: input.has-focus && Theme.high-contrast ? Theme.focus-ring : Theme.border-control;
     background: Theme.surface;
 
     touch := TouchArea { mouse-cursor: MouseCursor.text; clicked => { input.focus(); } }
     Text {
-        x: 13px; width: 16px;
+        x: 11px; width: 16px;
         text: "\u{E721}"; font-family: Theme.icon-font; font-size: 13px; color: Theme.subtle;
         vertical-alignment: center; accessible-role: none;
     }
     Text {
-        x: 37px; width: parent.width - 50px;
+        x: 33px; width: parent.width - 44px;
         visible: root.text == "";
         text: root.placeholder; color: Theme.subtle; vertical-alignment: center; overflow: elide;
         accessible-role: none;
     }
     input := TextInput {
-        x: 37px; width: parent.width - 50px;
+        x: 33px; width: parent.width - 44px;
         enabled: root.enabled;
         text <=> root.text;
         color: Theme.text;
@@ -436,6 +420,10 @@ export component SearchBox inherits Rectangle {
         accessible-label: root.label;
         accessible-placeholder-text: root.placeholder;
         edited => { root.edited(self.text); }
+    }
+    if input.has-focus && !Theme.high-contrast: Rectangle {
+        y: parent.height - 2px; height: 2px;
+        background: Theme.accent;
     }
 }
 
@@ -458,34 +446,25 @@ export component CheckRow inherits HorizontalLayout {
 export component BusyBar inherits Rectangle {
     height: 3px;
     clip: true;
-    border-radius: 2px;
-    background: Theme.accent-soft;
+    border-radius: 1.5px;
+    background: Theme.divider;
     accessible-role: progress-indicator;
     accessible-label: "작업 중";
     Rectangle {
         width: parent.width * 30%;
         x: Theme.reduce-motion ? (parent.width - self.width) / 2
             : (Math.mod(animation-tick() / 1ms, 1400) / 1400) * (parent.width * 1.3) - self.width;
-        background: @linear-gradient(90deg, Theme.accent.with-alpha(0) 0%, Theme.accent 40%, Theme.accent 100%);
-        border-radius: 2px;
+        background: Theme.accent;
+        border-radius: 1.5px;
     }
 }
 
-// A light sweep across a progress fill.
-component Sheen inherits Rectangle {
-    in property <length> track;
-    visible: !Theme.reduce-motion && !Theme.high-contrast;
-    width: max(60px, track * 0.5);
-    x: (Math.mod(animation-tick() / 1ms, 1400) / 1400) * (track + self.width) - self.width;
-    background: @linear-gradient(90deg, #ffffff00 0%, #ffffff8c 50%, #ffffff00 100%);
-}
-
-// value 0..1; `running` adds the sheen. `indeterminate` moves a short fill to and fro.
+// value 0..1; `indeterminate` moves a short fill to and fro.
 export component ProgressLine inherits Rectangle {
     in property <float> value;
     in property <bool> running: true;
     in property <bool> indeterminate;
-    height: 6px;
+    height: 3px;
     border-radius: self.height / 2;
     clip: true;
     background: Theme.divider;
@@ -495,10 +474,8 @@ export component ProgressLine inherits Rectangle {
         property <float> t: Theme.reduce-motion ? 0.5 : Math.mod(animation-tick() / 1ms, 1600) / 1600;
         width: root.indeterminate ? parent.width * 0.35 : parent.width * clamp(root.value, 0, 1);
         x: root.indeterminate ? (t < 0.5 ? t * 2 : 2 - t * 2) * (parent.width - self.width) : 0;
-        animate width { duration: root.indeterminate ? 0ms : Theme.slide; easing: ease-out; }
+        animate width { duration: root.indeterminate ? 0ms : Theme.quick; easing: ease-out; }
         border-radius: parent.border-radius;
-        clip: true;
-        background: @linear-gradient(90deg, Theme.accent 0%, Theme.accent.mix(#7FD3FF, 0.6) 100%);
-        if root.running: Sheen { height: parent.height; track: parent.width; }
+        background: Theme.accent;
     }
 }

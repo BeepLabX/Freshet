@@ -871,6 +871,153 @@ mod list {
         Package { name: id.into(), id: id.into(), source: "winget".into(), installed: "1.0".into(), available: "2.0".into() }
     }
 
+    type Calls = std::rc::Rc<RefCell<Vec<String>>>;
+
+    #[derive(Default)]
+    struct BatchCommands {
+        calls: Calls,
+        decline: bool,
+    }
+
+    struct FakeBatch {
+        calls: Calls,
+        targets: Vec<crate::elevation::Target>,
+    }
+
+    impl engine::ElevatedBatch for FakeBatch {
+        fn run(&mut self, index: usize, progress: &mut dyn FnMut(&str), _: Duration) -> Result<CommandResult, engine::BoxError> {
+            let id = self.targets[index].package().id;
+            self.calls.borrow_mut().push(format!("elevated {id}"));
+            progress("모의 승격 설치 로그\n");
+            Ok(CommandResult::default())
+        }
+    }
+
+    impl Commands for BatchCommands {
+        fn start_elevated_batch(&self, targets: &[crate::elevation::Target]) -> Result<Option<Box<dyn engine::ElevatedBatch>>, engine::BoxError> {
+            let ids: Vec<_> = targets.iter().map(|target| target.package().id).collect();
+            self.calls.borrow_mut().push(format!("runas {}", ids.join(" ")));
+            if self.decline {
+                return Err(Box::new(engine::ElevationCancelled));
+            }
+            Ok(Some(Box::new(FakeBatch { calls: self.calls.clone(), targets: targets.to_vec() })))
+        }
+
+        fn run(&self, args: &[String], _: &mut dyn FnMut(&str), _: Duration, _: &AtomicBool) -> Result<CommandResult, engine::BoxError> {
+            let id = &args[args.iter().position(|arg| arg == "--id").unwrap() + 1];
+            self.calls.borrow_mut().push(format!("plain {id}"));
+            Ok(CommandResult::default())
+        }
+
+        fn installed_version(&self, p: &Package) -> Result<String, engine::BoxError> {
+            self.calls.borrow_mut().push(format!("verify {}", p.id));
+            Ok(p.available.clone())
+        }
+    }
+
+    #[test]
+    fn queue_without_elevated_targets_skips_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = store(&dir, "plain-batch");
+        let fake = BatchCommands::default();
+        let (tally, error) = run_queue(&storage, &fake, &[queued("A")], &|_| Attempt::plain(InstallUi::Silent), &AtomicBool::new(false), &|| {}, &mut |e| {
+            assert!(!matches!(e, QueueEvent::AwaitingElevation));
+        });
+        assert!(error.is_none());
+        assert_eq!(tally.succeeded, 1);
+        assert_eq!(*fake.calls.borrow(), ["plain A", "verify A"]);
+    }
+
+    #[test]
+    fn mixed_queue_uses_one_approval_and_keeps_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = store(&dir, "mixed-batch");
+        let fake = BatchCommands::default();
+        let queue = [
+            queued("A"),
+            Package { source: "msstore".into(), ..queued("9N0DX20HK701") },
+            queued("C"),
+            queued("D"),
+        ];
+        let attempt = |p: &Package| Attempt { elevated: matches!(p.id.as_str(), "9N0DX20HK701" | "D"), ..Attempt::plain(InstallUi::Silent) };
+        let mut finished = Vec::new();
+        let mut approvals = 0;
+        let (tally, error) = run_queue(&storage, &fake, &queue, &attempt, &AtomicBool::new(false), &|| {}, &mut |e| match e {
+            QueueEvent::AwaitingElevation => approvals += 1,
+            QueueEvent::Finished(_, h) => finished.push(h.clone()),
+            _ => {}
+        });
+        assert!(error.is_none());
+        assert_eq!(approvals, 1);
+        assert_eq!(tally.succeeded, 4);
+        assert_eq!(*fake.calls.borrow(), ["runas 9N0DX20HK701 D", "plain A", "verify A", "elevated 9N0DX20HK701", "verify 9N0DX20HK701", "plain C", "verify C", "elevated D", "verify D"]);
+        assert!(finished[1].elevated);
+        assert_eq!(finished[1].source, "msstore");
+        let log = fs::read_to_string(&finished[1].log_file).unwrap();
+        assert_eq!(log.matches("모의 승격 설치 로그").count(), 1);
+    }
+
+    #[test]
+    fn declined_approval_records_all_elevated_items_and_runs_plain_items() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = store(&dir, "declined-batch");
+        let fake = BatchCommands { decline: true, ..Default::default() };
+        let queue = ["A", "B", "C", "D"].map(queued);
+        let attempt = |p: &Package| Attempt { elevated: matches!(p.id.as_str(), "A" | "C"), ..Attempt::plain(InstallUi::Silent) };
+        let mut finished = Vec::new();
+        let (tally, error) = run_queue(&storage, &fake, &queue, &attempt, &AtomicBool::new(false), &|| {}, &mut |e| {
+            if let QueueEvent::Finished(_, h) = e {
+                finished.push((h.id.clone(), h.outcome.clone(), h.exit_code));
+            }
+        });
+        assert!(error.is_none());
+        assert_eq!((tally.cancelled, tally.succeeded), (2, 2));
+        assert_eq!(*fake.calls.borrow(), ["runas A C", "plain B", "verify B", "plain D", "verify D"]);
+        assert_eq!(finished.iter().map(|(id, outcome, code)| (id.as_str(), outcome.as_str(), *code)).collect::<Vec<_>>(),
+            [("A", "cancelled", None), ("B", "success", Some(0)), ("C", "cancelled", None), ("D", "success", Some(0))]);
+        let history = storage.read_history();
+        assert_eq!(history.iter().filter(|h| h.outcome == "cancelled" && h.elevated).count(), 2);
+    }
+
+    #[test]
+    fn blocked_install_gate_records_failure_and_runs_plain_items_without_runas() {
+        struct BlockedGate {
+            calls: Calls,
+        }
+        impl Commands for BlockedGate {
+            fn start_elevated_batch(&self, _: &[crate::elevation::Target]) -> Result<Option<Box<dyn engine::ElevatedBatch>>, engine::BoxError> {
+                Err("관리자 권한이 필요한 앱은 모든 사용자용 설치판에서 업데이트할 수 있습니다.".into())
+            }
+            fn run(&self, args: &[String], _: &mut dyn FnMut(&str), _: Duration, _: &AtomicBool) -> Result<CommandResult, engine::BoxError> {
+                let id = &args[args.iter().position(|arg| arg == "--id").unwrap() + 1];
+                self.calls.borrow_mut().push(format!("plain {id}"));
+                Ok(CommandResult::default())
+            }
+            fn installed_version(&self, p: &Package) -> Result<String, engine::BoxError> {
+                self.calls.borrow_mut().push(format!("verify {}", p.id));
+                Ok(p.available.clone())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let storage = store(&dir, "blocked-gate-batch");
+        let fake = BlockedGate { calls: Default::default() };
+        let queue = ["A", "B", "C", "D"].map(queued);
+        let attempt = |p: &Package| Attempt { elevated: matches!(p.id.as_str(), "B" | "D"), ..Attempt::plain(InstallUi::Silent) };
+        let mut finished = Vec::new();
+        let (tally, error) = run_queue(&storage, &fake, &queue, &attempt, &AtomicBool::new(false), &|| {}, &mut |e| {
+            if let QueueEvent::Finished(_, h) = e {
+                finished.push((h.id.clone(), h.outcome.clone(), h.detail.clone()));
+            }
+        });
+        assert!(error.is_none());
+        assert_eq!((tally.succeeded, tally.failed), (2, 2));
+        assert_eq!(*fake.calls.borrow(), ["plain A", "verify A", "plain C", "verify C"]);
+        assert_eq!(finished[1].1, "failed");
+        assert!(finished[1].2.contains("모든 사용자용 설치판"));
+        assert_eq!(finished[3].1, "failed");
+        assert!(finished[3].2.contains("모든 사용자용 설치판"));
+    }
+
     #[test]
     fn queue() {
         let dir = tempfile::tempdir().unwrap();
@@ -1133,7 +1280,6 @@ fn machine_wide_msi_gets_all_users() {
     let args = winget::upgrade_arguments_for(&p, InstallUi::Silent, true).unwrap();
     assert!(args.ends_with(&["--custom".to_string(), "ALLUSERS=1".into()]) && !args.contains(&"--override".into()), "Added to winget's switches, never replacing them");
     assert!(!winget::upgrade_arguments(&p, InstallUi::Silent).unwrap().contains(&"--custom".into()));
-    assert_eq!(crate::process::elevated::arguments(&p, InstallUi::Silent, true, "0123456789abcdef0123456789abcdef").last().unwrap(), "--all-users");
 
     // `winget show` as winget 1.30 prints it in Korean and in English.
     assert_eq!(winget::installer_type("찾음 DeckCraft [ArtCraft.DeckCraft]\n설치 관리자:\n  설치 관리자 유형: wix\n  설치 관리자 URL: https://x/y.msi\n").as_deref(), Some("wix"));

@@ -68,3 +68,16 @@ impl Head for HttpHead {
     }
 }
 
+
+/// Release assets (feed, signature, MSI), bounded by the caller. Also used by the
+/// elevated `--install-msi` step, which clears proxy variables first and checks the
+/// signature, length and SHA-256 itself.
+pub fn release_download(url: &str) -> Result<impl std::io::Read, String> {
+    let config = Agent::config_builder()
+        .user_agent(concat!("Freshet/", env!("CARGO_PKG_VERSION")))
+        .timeout_global(Some(Duration::from_secs(180)))
+        .tls_config(TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build())
+        .build();
+    config.new_agent().get(url).header("Accept-Encoding", "identity").call()
+        .map(|r| r.into_body().into_reader()).map_err(|e| e.to_string())
+}

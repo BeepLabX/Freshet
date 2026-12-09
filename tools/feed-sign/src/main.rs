@@ -3,6 +3,7 @@
 //!   feed-sign keygen                 new key pair (keep the secret out of the repo)
 //!   feed-sign sign releases.win.json writes releases.win.json.sig
 //!   feed-sign public                 prints the public key of FRESHET_FEED_KEY
+//!   feed-sign verify releases.win.json <public>  checks releases.win.json.sig
 //!
 //! `sign` takes the secret seed from FRESHET_FEED_KEY and, when
 //! FRESHET_UPDATE_PUBKEY is set, checks the result against it so a release
@@ -55,8 +56,24 @@ fn main() -> ExitCode {
             println!("signed {file}");
             ExitCode::SUCCESS
         }
+        ["verify", file, public] => {
+            let checked = std::fs::read(file).map_err(|e| e.to_string()).and_then(|feed| {
+                let sig = std::fs::read_to_string(format!("{file}.sig")).map_err(|e| e.to_string())?;
+                verify(&feed, sig.trim(), Some(public)).map_err(|e| e.to_string())
+            });
+            match checked {
+                Ok(()) => {
+                    println!("verified {file}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("{file}: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         _ => {
-            eprintln!("usage: feed-sign keygen | feed-sign public | feed-sign sign <releases.win.json>");
+            eprintln!("usage: feed-sign keygen | feed-sign public | feed-sign sign <releases.win.json> | feed-sign verify <releases.win.json> <public key>");
             ExitCode::FAILURE
         }
     }

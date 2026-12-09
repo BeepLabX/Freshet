@@ -62,3 +62,5 @@ pub fn newest_signed_release(list_json: &str, feed_name: &str) -> Option<String>
         .max_by(|a, b| a.0.cmp(b.0))
         .map(|(_, tag)| tag.to_string())
 }
+
+pub mod msi;

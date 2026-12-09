@@ -1,5 +1,6 @@
 //! Freshet's platform-neutral core, ported from the C# 1.x app.
 
+pub mod elevation;
 pub mod engine;
 pub mod explain;
 #[cfg(feature = "net")]

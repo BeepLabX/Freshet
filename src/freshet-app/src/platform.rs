@@ -273,6 +273,14 @@ mod win {
     }
 
     // Keep the native frame (snap layouts, resize, accessibility) and only tint it.
+    static DWM_ERROR_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    fn is_dwm_unsupported(err: &windows::core::Error) -> bool {
+        use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, ERROR_NOT_SUPPORTED};
+        let code = err.code();
+        code == E_INVALIDARG || code == E_NOTIMPL || code == windows::core::HRESULT::from_win32(ERROR_NOT_SUPPORTED.0)
+    }
+
     pub fn style_title_bar(window: &slint::Window, caption: Color, text: Color, dark: bool) {
         window.with_winit_window(|w| {
             let Ok(handle) = w.window_handle() else {
@@ -286,10 +294,22 @@ mod win {
             let caption = colorref(caption);
             let text = colorref(text);
             unsafe {
-                let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as *const _, 4);
+                let dark_result = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as *const _, 4);
                 // Windows 10 ignores these two; the frame then stays the system default.
-                let _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption as *const _ as *const _, 4);
-                let _ = DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, &text as *const _ as *const _, 4);
+                let caption_result = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption as *const _ as *const _, 4);
+                let text_result = DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, &text as *const _ as *const _, 4);
+                if let Some(path) = crate::CAPTION_LOG.get() {
+                    let errors: Vec<_> = [("dark", dark_result), ("caption", caption_result), ("text", text_result)]
+                        .into_iter()
+                        .filter_map(|(name, result)| match result {
+                            Err(e) if !is_dwm_unsupported(&e) => Some(format!("{name}: {e}")),
+                            _ => None,
+                        })
+                        .collect();
+                    if !errors.is_empty() && !DWM_ERROR_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        crate::log_caption_failure(path, &format!("DWM {}", errors.join(", ")));
+                    }
+                }
             }
         });
     }
@@ -310,6 +330,7 @@ mod win {
     const CAPTION_HEIGHT: f64 = 40.0;
     const BUTTON_WIDTH: f64 = 46.0;
 
+    // ponytail: 단일 창 전제, 다중 창이면 HWND별 상태로
     static PREV_PROC: AtomicIsize = AtomicIsize::new(0);
 
     type CaptionSink = Box<dyn Fn(CaptionState)>;
@@ -319,19 +340,19 @@ mod win {
         static CAPTION_SINK: RefCell<Option<CaptionSink>> = RefCell::new(None);
     }
 
-    /// Takes over drawing the caption. Returns false, leaving the system caption, if
-    /// the window has no Win32 handle or was already set up.
-    pub fn custom_caption(window: &slint::Window, sink: impl Fn(CaptionState) + 'static) -> bool {
-        let Some(hwnd) = hwnd(window) else { return false };
+    /// Takes over drawing the caption, or returns an error while retaining the system frame.
+    pub fn custom_caption(window: &slint::Window, sink: impl Fn(CaptionState) + 'static) -> Result<(), String> {
+        let hwnd = hwnd(window).ok_or("Win32 HWND를 얻지 못했습니다")?;
         if PREV_PROC.load(Ordering::Relaxed) != 0 {
-            return false;
+            return Err("이미 설치된 창 프로시저가 있습니다".into());
         }
         CAPTION_SINK.with(|s| *s.borrow_mut() = Some(Box::new(sink)));
         unsafe {
             let prev = wm::SetWindowLongPtrW(hwnd, wm::GWLP_WNDPROC, caption_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT as usize as isize);
             if prev == 0 {
+                let error = windows::Win32::Foundation::GetLastError();
                 CAPTION_SINK.with(|s| *s.borrow_mut() = None);
-                return false;
+                return Err(format!("SetWindowLongPtrW: {error:?}"));
             }
             PREV_PROC.store(prev, Ordering::Relaxed);
             set_caption(|c| {
@@ -339,7 +360,7 @@ mod win {
                 c.active = wm::GetForegroundWindow() == hwnd;
             });
             // Asks for WM_NCCALCSIZE again, now answered by caption_proc.
-            let _ = wm::SetWindowPos(
+            if let Err(e) = wm::SetWindowPos(
                 hwnd,
                 None,
                 0,
@@ -347,9 +368,14 @@ mod win {
                 0,
                 0,
                 wm::SWP_FRAMECHANGED | wm::SWP_NOMOVE | wm::SWP_NOSIZE | wm::SWP_NOZORDER | wm::SWP_NOACTIVATE | wm::SWP_NOOWNERZORDER,
-            );
+            ) {
+                wm::SetWindowLongPtrW(hwnd, wm::GWLP_WNDPROC, prev);
+                PREV_PROC.store(0, Ordering::Relaxed);
+                CAPTION_SINK.with(|s| *s.borrow_mut() = None);
+                return Err(format!("SetWindowPos(SWP_FRAMECHANGED): {e}"));
+            }
         }
-        true
+        Ok(())
     }
 
     /// Minimize, maximize/restore or close, as the system buttons would (1, 2, 3).
@@ -451,7 +477,9 @@ mod win {
         use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent};
         // SAFETY: PREV_PROC holds the procedure this one replaced, set before it was installed.
         let prev: wm::WNDPROC = unsafe { std::mem::transmute::<isize, wm::WNDPROC>(PREV_PROC.load(Ordering::Relaxed)) };
-        let call = |w: WPARAM, l: LPARAM| unsafe { wm::CallWindowProcW(prev, hwnd, msg, w, l) };
+        let call = |w: WPARAM, l: LPARAM| unsafe {
+            if prev.is_some() { wm::CallWindowProcW(prev, hwnd, msg, w, l) } else { wm::DefWindowProcW(hwnd, msg, w, l) }
+        };
         match msg {
             // Keep the side and bottom edges, give the top to the client area. A
             // maximized window hangs over the screen edge by the frame, so skip that.
@@ -533,6 +561,17 @@ mod win {
                     c.hover = 0;
                     c.pressed = 0;
                 });
+                call(wparam, lparam)
+            }
+            wm::WM_NCDESTROY => {
+                let old = PREV_PROC.swap(0, Ordering::Relaxed);
+                if old != 0 {
+                    unsafe {
+                        let _ = wm::SetWindowLongPtrW(hwnd, wm::GWLP_WNDPROC, old);
+                    }
+                }
+                CAPTION_SINK.with(|s| *s.borrow_mut() = None);
+                CAPTION.with(|c| c.set(CaptionState { active: true, ..Default::default() }));
                 call(wparam, lparam)
             }
             _ => call(wparam, lparam),

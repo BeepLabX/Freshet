@@ -46,7 +46,8 @@ component CaptionButton inherits Rectangle {
         font-family: Theme.icon-font;
         font-size: 10px;
         accessible-role: none;
-        color: root.hot && (root.close || Theme.high-contrast) ? Theme.on-accent
+        color: root.hot && Theme.high-contrast ? Theme.on-accent
+            : root.hot && root.close ? #FFFFFF
             : Caption.active ? Theme.text : Theme.subtle;
         animate color { duration: Theme.motion; }
     }

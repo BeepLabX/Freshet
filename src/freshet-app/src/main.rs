@@ -47,17 +47,45 @@ fn apply_look(ui: &AppWindow, theme_arg: Option<&str>) -> bool {
     look.reduce_motion
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum StartupMode {
+    ElevatedBatch,
+    LegacyElevatedUpgrade,
+    Normal,
+}
+
+fn startup_mode(args: &[String]) -> StartupMode {
+    match args.get(1).map(String::as_str) {
+        Some(a) if a == freshet_core::elevation::SWITCH => StartupMode::ElevatedBatch,
+        Some("--elevated-upgrade") => StartupMode::LegacyElevatedUpgrade,
+        _ => StartupMode::Normal,
+    }
+}
+
+fn preview_protected_install(args: &[String]) -> bool {
+    args.iter().any(|a| a == "--preview") && args.iter().any(|a| a == "--preview-protected-install")
+}
+
 fn main() {
-    selfupdate::startup();
+    // DLLs load from System32 only, never from the working folder or PATH (both
+    // user-controlled when started elevated). The linker flag in build.rs covers imports.
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories};
+        let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
+    let args: Vec<String> = std::env::args().collect();
+    match startup_mode(&args) {
+        StartupMode::ElevatedBatch => std::process::exit(backend::elevated_batch(&args[2..])),
+        StartupMode::LegacyElevatedUpgrade => std::process::exit(1),
+        StartupMode::Normal => {}
+    }
+    if let Some(code) = selfupdate::early(&args) {
+        std::process::exit(code);
+    }
     // Shortcuts start Freshet inside its install folder; leave it, so nothing
     // started from here keeps that folder from being replaced or removed.
     let _ = std::env::set_current_dir(freshet_core::process::neutral_dir());
-    let args: Vec<String> = std::env::args().collect();
-    // The elevated copy that updates one package for a "run as administrator"
-    // attempt: no window, no settings, only that one checked winget command.
-    if args.get(1).is_some_and(|a| a == freshet_core::process::elevated::SWITCH) {
-        std::process::exit(freshet_core::process::elevated::main(&args[2..]));
-    }
     // `--preview` shows the real window over sample data in a throwaway folder;
     // it never runs winget.
     let preview = args.iter().any(|a| a == "--preview");
@@ -65,7 +93,11 @@ fn main() {
     if args.iter().any(|a| a == "--update-test") {
         std::process::exit(update_test());
     }
-    #[cfg(all(feature = "verify", feature = "net"))]
+    #[cfg(all(windows, feature = "verify", feature = "net"))]
+    if args.iter().any(|a| a == "--remove-per-user-test") {
+        std::process::exit(selfupdate::remove_per_user_test());
+    }
+    #[cfg(all(windows, feature = "verify", feature = "net"))]
     if let Some(key) = arg_value(&args, "--feed-check") {
         std::process::exit(selfupdate::feed_check(args.iter().any(|a| a == "--prerelease"), &key));
     }
@@ -81,13 +113,17 @@ fn main() {
             }
         }
     };
+    // 2.2.x shares the single-instance lock, so it is not running now.
+    if !preview && selfupdate::remove_per_user() {
+        platform::alert("이전 버전(사용자별 설치 2.2.x)을 제거했습니다. 설정과 이력은 그대로입니다.");
+    }
 
     let root = if preview { std::env::temp_dir().join(format!("freshet-preview-{}", std::process::id())) } else { storage::default_root() };
     let storage = Storage::open(&root).unwrap_or_else(|e| fail(&e.to_string()));
     let mut prefs = storage.read_preferences().unwrap_or_else(|e| fail(&e.to_string()));
     let backend: Arc<dyn backend::Backend> = if preview {
         let rows = arg_value(&args, "--rows").and_then(|v| v.parse().ok()).unwrap_or(24);
-        let sample = preview::Preview::new(rows);
+        let sample = preview::Preview::new(rows, preview_protected_install(&args));
         sample.seed(&storage, &mut prefs);
         Arc::new(sample)
     } else {
@@ -111,23 +147,43 @@ fn main() {
 
     ui.show().unwrap_or_else(|e| fail(&e.to_string()));
     let weak = ui.as_weak();
+    let caption_log = root.join("logs").join("window.log");
+    #[cfg(windows)]
+    let _ = CAPTION_LOG.set(caption_log.clone());
     slint::Timer::single_shot(Duration::ZERO, move || {
-        if let Some(ui) = weak.upgrade() {
-            let t = ui.global::<Theme>();
-            platform::style_title_bar(ui.window(), t.get_bg(), t.get_text(), t.get_dark());
-            let caption = ui.as_weak();
-            let custom = platform::custom_caption(ui.window(), move |state| {
-                if let Some(ui) = caption.upgrade() {
-                    let c = ui.global::<Caption>();
-                    c.set_hover(state.hover);
-                    c.set_pressed(state.pressed);
-                    c.set_active(state.active);
-                    c.set_maximized(state.maximized);
+        #[cfg(windows)]
+        {
+            use slint::winit_030::WinitWindowAccessor;
+            let spawn_log = caption_log.clone();
+            if let Err(e) = slint::spawn_local(async move {
+                let Some(ui) = weak.upgrade() else { return };
+                // The first timer can run before winit's resumed event creates the HWND.
+                match ui.window().winit_window().await {
+                    Ok(window) => drop(window),
+                    Err(e) => { log_caption_failure(&caption_log, &format!("winit 창 생성: {e}")); return; }
                 }
-            });
-            ui.global::<Caption>().set_enabled(custom);
-            freshet_core::process::elevated::OWNER_WINDOW.store(platform::window_handle(ui.window()), std::sync::atomic::Ordering::Relaxed);
+                let t = ui.global::<Theme>();
+                platform::style_title_bar(ui.window(), t.get_bg(), t.get_text(), t.get_dark());
+                let caption = ui.as_weak();
+                match platform::custom_caption(ui.window(), move |state| {
+                    if let Some(ui) = caption.upgrade() {
+                        let c = ui.global::<Caption>();
+                        c.set_hover(state.hover);
+                        c.set_pressed(state.pressed);
+                        c.set_active(state.active);
+                        c.set_maximized(state.maximized);
+                    }
+                }) {
+                    Ok(()) => ui.global::<Caption>().set_enabled(true),
+                    Err(e) => log_caption_failure(&caption_log, &e),
+                }
+                freshet_core::process::elevated::OWNER_WINDOW.store(platform::window_handle(ui.window()), std::sync::atomic::Ordering::Relaxed);
+            }) {
+                log_caption_failure(&spawn_log, &format!("창 생성 대기: {e}"));
+            }
         }
+        #[cfg(not(windows))]
+        { let _ = (weak, caption_log); }
         app::App::started();
     });
 
@@ -142,6 +198,21 @@ fn main() {
     if preview {
         let _ = std::fs::remove_dir_all(&root);
     }
+}
+
+#[cfg(windows)]
+static CAPTION_LOG: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+#[cfg(windows)]
+fn log_caption_failure(path: &std::path::Path, reason: &str) {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "제목표시줄 적용 실패: {reason}");
+    }
+    eprintln!("제목표시줄 적용 실패: {reason}");
 }
 
 /// Waits for the scan and metadata to settle, optionally presses through one
@@ -214,5 +285,30 @@ fn update_test() -> i32 {
             println!("update-test: apply failed: {e}");
             7
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn elevated_entry_modes_dispatch_before_ui() {
+        assert_eq!(startup_mode(&argv(&["Freshet.exe", "--elevated-batch", "1"])), StartupMode::ElevatedBatch);
+        assert_eq!(startup_mode(&argv(&["Freshet.exe", "--elevated-upgrade", "--id", "A"])), StartupMode::LegacyElevatedUpgrade);
+        assert_eq!(startup_mode(&argv(&["Freshet.exe", "--preview"])), StartupMode::Normal);
+        assert_eq!(startup_mode(&argv(&["Freshet.exe"])), StartupMode::Normal);
+    }
+
+    #[test]
+    fn protected_install_mock_switch_is_preview_only() {
+        assert!(!preview_protected_install(&argv(&["Freshet.exe"])));
+        assert!(!preview_protected_install(&argv(&["Freshet.exe", "--preview-protected-install"])));
+        assert!(!preview_protected_install(&argv(&["Freshet.exe", "--preview"])));
+        assert!(preview_protected_install(&argv(&["Freshet.exe", "--preview", "--preview-protected-install"])));
     }
 }

@@ -6,10 +6,19 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+use crate::elevation::Target;
 use crate::model::{HistoryEntry, InstallUi, Package, now};
 use crate::storage::Storage;
 use crate::version::target_reached;
 use crate::winget::{CommandResult, hex, upgrade_arguments_for};
+
+pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+/// An approved session accepts only the next index in its fixed target list.
+pub trait ElevatedBatch {
+    fn keep_alive(&mut self) {}
+    fn run(&mut self, index: usize, progress: &mut dyn FnMut(&str), timeout: Duration) -> Result<CommandResult, BoxError>;
+}
 
 /// The process boundary, faked in tests so no real installer ever runs.
 pub trait Commands {
@@ -21,10 +30,11 @@ pub trait Commands {
         let _ = p;
         None
     }
-    /// Updates `p` with administrator rights after Windows asks the user.
-    /// The installer's output goes to `log`; `progress` gets it as it arrives.
-    /// A declined prompt is `ElevationCancelled`.
-    /// `all_users` adds `ALLUSERS=1` (see `winget::upgrade_arguments_for`).
+    /// Opens the one real approval session. Preview uses its per-item simulator.
+    fn start_elevated_batch(&self, _: &[Target]) -> Result<Option<Box<dyn ElevatedBatch>>, BoxError> {
+        Ok(None)
+    }
+    /// Per-item simulation used by preview and tests.
     fn run_elevated(
         &self,
         p: &Package,
@@ -50,6 +60,17 @@ impl std::fmt::Display for ElevationCancelled {
 }
 impl std::error::Error for ElevationCancelled {}
 
+/// The channel failed after an install was requested; its outcome is unknown.
+#[derive(Debug)]
+pub struct ElevationInterrupted(pub String);
+
+impl std::fmt::Display for ElevationInterrupted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "관리자 권한 연결이 끊겨 설치 결과를 확인하지 못했습니다. 목록을 새로 조회하세요. {}", self.0)
+    }
+}
+impl std::error::Error for ElevationInterrupted {}
+
 /// How one package is to be updated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attempt {
@@ -70,19 +91,22 @@ impl Attempt {
 
 /// Whether to pass `ALLUSERS=1`: for an app installed for all users whose new
 /// installer is an MSI. Asks `winget show`; if that fails, nothing is added.
-fn all_users(commands: &dyn Commands, p: &Package, log: &str) -> bool {
+pub fn all_users(
+    p: &Package,
+    show: impl FnOnce(&[String]) -> Option<CommandResult>,
+    note: &mut dyn FnMut(&str),
+) -> bool {
     if crate::table::same_name(&p.source, "msstore") {
         return false;
     }
-    let shown = commands.run(&crate::winget::show_arguments(p), &mut |_| {}, Duration::from_secs(60), &AtomicBool::new(false));
-    let kind = shown.ok().filter(|r| r.exit_code == 0).and_then(|r| crate::winget::installer_type(&r.output));
+    let kind = show(&crate::winget::show_arguments(p)).filter(|r| r.exit_code == 0).and_then(|r| crate::winget::installer_type(&r.output));
     let on = kind.as_deref().is_some_and(crate::winget::is_msi);
-    let note = match &kind {
+    let note_text = match &kind {
         Some(k) if on => format!("모든 사용자용 설치 · 설치 관리자 유형 {k} → {} 전달\n", crate::winget::ALL_USERS),
         Some(k) => format!("모든 사용자용 설치 · 설치 관리자 유형 {k}\n"),
         None => "모든 사용자용 설치 · 설치 관리자 유형을 확인하지 못함\n".into(),
     };
-    let _ = append(log, &note);
+    note(&note_text);
     on
 }
 
@@ -110,6 +134,16 @@ fn is_reboot(code: i32) -> bool {
 /// not writable) is returned as is; after that, every outcome is recorded.
 /// An update is never cancelled once its installer runs; only the timeout ends it.
 pub fn execute(storage: &Storage, commands: &dyn Commands, p: &Package, attempt: &Attempt, hooks: Hooks) -> io::Result<HistoryEntry> {
+    execute_item(storage, commands, p, attempt, Elevation::Simulate, hooks)
+}
+
+pub(crate) enum Elevation<'a> {
+    Simulate,
+    Batch(&'a mut dyn ElevatedBatch, usize),
+    Rejected(&'a BoxError),
+}
+
+pub(crate) fn execute_item(storage: &Storage, commands: &dyn Commands, p: &Package, attempt: &Attempt, elevation: Elevation<'_>, hooks: Hooks) -> io::Result<HistoryEntry> {
     let mut entry = HistoryEntry::for_package(p);
     entry.elevated = attempt.elevated;
     entry.retry_of = attempt.retry_of.clone();
@@ -123,20 +157,31 @@ pub fn execute(storage: &Storage, commands: &dyn Commands, p: &Package, attempt:
     let log = entry.log_file.clone();
     // Some installers remove the old version, fail to put the new one in place
     // and still report success; the uninstall entry then shows the new version.
-    let program_before = commands.installed_program(p);
-    let mut run = || -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let all_users = attempt.machine_wide && all_users(commands, p, &log);
-        let args = upgrade_arguments_for(p, attempt.ui, all_users)?;
+    let program_before = if matches!(elevation, Elevation::Rejected(_)) { None } else { commands.installed_program(p) };
+    let run = || -> Result<(), BoxError> {
         // Fixed 60-minute ceiling, as in 1.x.
         let timeout = Duration::from_secs(60 * 60);
-        let result = if attempt.elevated {
-            // The elevated helper writes the output to the log itself.
-            commands.run_elevated(p, attempt.ui, all_users, Path::new(&log), &mut |text| (hooks.progress)(text), timeout)?
-        } else {
-            commands.run(&args, &mut |text| {
-                let _ = append(&log, text);
-                (hooks.progress)(text);
-            }, timeout, &AtomicBool::new(false))?
+        let mut progress = |text: &str| {
+            let _ = append(&log, text);
+            (hooks.progress)(text);
+        };
+        let result = match elevation {
+            Elevation::Rejected(error) if error.is::<ElevationCancelled>() => return Err(Box::new(ElevationCancelled)),
+            Elevation::Rejected(error) => return Err(error.to_string().into()),
+            Elevation::Batch(batch, index) => batch.run(index, &mut progress, timeout)?,
+            Elevation::Simulate => {
+                let all_users = attempt.machine_wide && all_users(
+                    p,
+                    |args| commands.run(args, &mut |_| {}, Duration::from_secs(60), &AtomicBool::new(false)).ok(),
+                    &mut |note| { let _ = append(&log, note); },
+                );
+                let args = upgrade_arguments_for(p, attempt.ui, all_users)?;
+                if attempt.elevated {
+                    commands.run_elevated(p, attempt.ui, all_users, Path::new(&log), hooks.progress, timeout)?
+                } else {
+                    commands.run(&args, &mut progress, timeout, &AtomicBool::new(false))?
+                }
+            }
         };
         entry.exit_code = Some(result.exit_code);
         append(&log, &format!("\n[winget 종료 코드] {}\n", hex(result.exit_code)))?;
@@ -184,7 +229,7 @@ pub fn execute(storage: &Storage, commands: &dyn Commands, p: &Package, attempt:
         Ok(())
     };
     if let Err(e) = run() {
-        entry.outcome = if e.is::<ElevationCancelled>() { "cancelled" } else { "failed" }.into();
+        entry.outcome = if e.is::<ElevationCancelled>() { "cancelled" } else if e.is::<ElevationInterrupted>() { "unverified" } else { "failed" }.into();
         entry.detail = e.to_string();
         if entry.detail == crate::process::TIMED_OUT {
             // An installer started with its own elevation isn't in winget's process tree, so it can outlive the timeout.
