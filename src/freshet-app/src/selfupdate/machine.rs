@@ -39,7 +39,7 @@ pub fn eligible() -> bool {
     std::env::current_exe().ok().zip(machine_exe()).is_some_and(|(me, machine)| same_file(&me, &machine)) && crate::backend::protected_install()
 }
 
-fn elevated() -> bool {
+pub(super) fn elevated() -> bool {
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};

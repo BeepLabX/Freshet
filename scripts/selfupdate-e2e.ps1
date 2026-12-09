@@ -178,15 +178,20 @@ function LegacyLayout {
 # The runner is elevated: a start from here must leave the per-user copy alone,
 # because nothing from a user-writable folder may run elevated.
 LegacyLayout
-Start-Process $app
-Start-Sleep 15
-StopFreshet
+$log = Join-Path $env:TEMP 'remove-per-user-elevated.txt'
+cmd /c "`"$app`" --remove-per-user-test > `"$log`" 2>&1"
+Write-Output "[elevated] exit $LASTEXITCODE`n$(Get-Content $log -Raw)"
 if (-not (Test-Path "$legacy/Update.exe")) { $failures += 'an elevated start removed the per-user copy' }
 # A normal-user token (runas /trustlevel): this one removes it.
-Start-Process "$env:SystemRoot\System32\runas.exe" -ArgumentList '/trustlevel:0x20000', "`"$app`""
+$log = Join-Path $env:TEMP 'remove-per-user-normal.txt'
+Remove-Item $log -ErrorAction SilentlyContinue
+$cmd = Join-Path $env:TEMP 'remove-per-user.cmd'
+[IO.File]::WriteAllText($cmd, "`"$app`" --remove-per-user-test > `"$log`" 2>&1`r`n")
+Start-Process "$env:SystemRoot\System32\runas.exe" -ArgumentList '/trustlevel:0x20000', "`"$cmd`"" -Wait
 $deadline = (Get-Date).AddMinutes(2)
-while ((Test-Path $legacy) -and (Get-Date) -lt $deadline) { Start-Sleep 2 }
-StopFreshet
+while (-not ((Test-Path $log) -and (Get-Content $log -Raw) -match 'removed') -and (Get-Date) -lt $deadline) { Start-Sleep 2 }
+Write-Output "[normal] $(if (Test-Path $log) { Get-Content $log -Raw } else { 'no output' })"
+whoami /groups | Select-String 'Mandatory|Administrators' | Out-Host
 if (Test-Path $legacy) { $failures += 'a normal start of the MSI copy left the 2.2.x per-user copy behind' }
 Remove-Item $legacy -Recurse -Force -ErrorAction SilentlyContinue
 # --- C: uninstall leaves no files behind ------------------------------------------

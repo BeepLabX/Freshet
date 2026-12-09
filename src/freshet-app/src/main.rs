@@ -94,6 +94,10 @@ fn main() {
         std::process::exit(update_test());
     }
     #[cfg(all(windows, feature = "verify", feature = "net"))]
+    if args.iter().any(|a| a == "--remove-per-user-test") {
+        std::process::exit(selfupdate::remove_per_user_test());
+    }
+    #[cfg(all(windows, feature = "verify", feature = "net"))]
     if let Some(key) = arg_value(&args, "--feed-check") {
         std::process::exit(selfupdate::feed_check(args.iter().any(|a| a == "--prerelease"), &key));
     }

@@ -67,6 +67,16 @@ mod offline {
 #[cfg(not(all(windows, feature = "net")))]
 pub use offline::{Info, Updater, version};
 
+/// CI check (throwaway VM) of the first-start removal of a 2.2.x per-user copy:
+/// prints what decides it. 0 when something was removed.
+#[cfg(all(windows, feature = "net", feature = "verify"))]
+pub fn remove_per_user_test() -> i32 {
+    println!("remove-per-user: eligible {} elevated {}", machine::eligible(), machine::elevated());
+    let removed = machine::remove_per_user();
+    println!("remove-per-user: removed {removed}");
+    i32::from(!removed)
+}
+
 /// CI check of the real release feed without installing anything: finds where
 /// the feed is read from and checks its signature and MSI entry against
 /// `public_key`. Prints one line; 0 when valid.
