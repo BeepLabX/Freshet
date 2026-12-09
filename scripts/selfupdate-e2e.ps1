@@ -192,18 +192,18 @@ $machine = [ADSI]"WinNT://$env:COMPUTERNAME"
 $account = $machine.Create('User', $name)
 $account.SetPassword($pw)
 $account.SetInfo()
-([ADSI]"WinNT://$env:COMPUTERNAME/Users,group").Add($account.Path)
+# Performance Log Users: not an administrator, but holds the batch logon right a
+# scheduled task needs (Users lacks it by default on Windows Server).
+foreach ($group in 'Users', 'Performance Log Users') { ([ADSI]"WinNT://$env:COMPUTERNAME/$group,group").Add($account.Path) }
 $out = 'C:\Users\Public\freshet-e2e'
 New-Item -ItemType Directory $out -Force | Out-Null
 icacls $out /grant "${name}:(OI)(CI)M" | Out-Null
 $log = Join-Path $out 'log.txt'
-# Its own folders come from the known-folder API, as in the app: Start-Process
-# -Credential passes this runner's environment, so %LOCALAPPDATA% would be ours.
+# Run as a scheduled task: a real logon of that account with its own profile and
+# environment (Start-Process -Credential hands over this runner's, so the known
+# folders resolve to the runner's profile).
 $run = Join-Path $out 'run.ps1'
 [IO.File]::WriteAllText($run, @"
-# The profile variables a real logon sets (Start-Process -Credential hands over the runner's).
-`$userHome = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\`$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)").ProfileImagePath
-`$env:USERPROFILE = `$userHome; `$env:APPDATA = "`$userHome\AppData\Roaming"; `$env:LOCALAPPDATA = "`$userHome\AppData\Local"; `$env:TEMP = `$env:TMP = "`$userHome\AppData\Local\Temp"
 `$legacy = Join-Path ([Environment]::GetFolderPath('LocalApplicationData', 'DoNotVerify')) 'BeepLabX.Freshet'
 New-Item -ItemType Directory "`$legacy\current" -Force | Out-Null
 Copy-Item "`$env:SystemRoot\System32\whoami.exe" "`$legacy\Update.exe" -Force
@@ -211,8 +211,13 @@ Copy-Item "`$env:SystemRoot\System32\whoami.exe" "`$legacy\Update.exe" -Force
 & '$app' --remove-per-user-test 2>&1 | Out-File '$log' -Append -Encoding utf8
 "per-user copy: `$(if (Test-Path `$legacy) { 'left' } else { 'gone' })" | Out-File '$log' -Append -Encoding utf8
 "@)
-$cred = [pscredential]::new($name, (ConvertTo-SecureString $pw -AsPlainText -Force))
-Start-Process "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$run`"" -Credential $cred -LoadUserProfile -WorkingDirectory $out -Wait
+$action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$run`"" -WorkingDirectory $out
+Register-ScheduledTask -TaskName 'freshet-e2e' -Action $action -User $name -Password $pw -RunLevel Limited -Force | Out-Null
+Start-ScheduledTask -TaskName 'freshet-e2e'
+$deadline = (Get-Date).AddMinutes(3)
+while (-not ((Test-Path $log) -and (Get-Content $log -Raw) -match 'per-user copy') -and (Get-Date) -lt $deadline) { Start-Sleep 2 }
+Get-ScheduledTaskInfo -TaskName 'freshet-e2e' | Format-List LastRunTime, LastTaskResult | Out-Host
+Unregister-ScheduledTask -TaskName 'freshet-e2e' -Confirm:$false
 $result = if (Test-Path $log) { Get-Content $log -Raw } else { 'no output' }
 Write-Output "[standard user] $result"
 if ($result -notmatch 'elevated false' -or $result -notmatch 'removed true' -or $result -notmatch 'per-user copy: gone') {
