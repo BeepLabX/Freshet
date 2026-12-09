@@ -201,10 +201,10 @@ $log = Join-Path $out 'log.txt'
 # -Credential passes this runner's environment, so %LOCALAPPDATA% would be ours.
 $run = Join-Path $out 'run.ps1'
 [IO.File]::WriteAllText($run, @"
-`$legacy = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'BeepLabX.Freshet'
+`$legacy = Join-Path ([Environment]::GetFolderPath('LocalApplicationData', 'DoNotVerify')) 'BeepLabX.Freshet'
 New-Item -ItemType Directory "`$legacy\current" -Force | Out-Null
 Copy-Item "`$env:SystemRoot\System32\whoami.exe" "`$legacy\Update.exe" -Force
-"layout: `$legacy `$(Test-Path "`$legacy\Update.exe")" | Out-File '$log' -Encoding utf8
+"layout: `$(whoami) `$legacy `$(Test-Path "`$legacy\Update.exe")" | Out-File '$log' -Encoding utf8
 & '$app' --remove-per-user-test 2>&1 | Out-File '$log' -Append -Encoding utf8
 "per-user copy: `$(if (Test-Path `$legacy) { 'left' } else { 'gone' })" | Out-File '$log' -Append -Encoding utf8
 "@)
