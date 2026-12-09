@@ -1,11 +1,29 @@
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <?define FolderAcl = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;BU)" ?>
   <?define FileAcl = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FRFX;;;BU)" ?>
-  <Package Name="Freshet" Manufacturer="BeepLabX" Version="$(var.Version)"
+  <Package Name="Freshet" Manufacturer="BeepLabX" Version="$(var.Version)" Language="1042" Codepage="949"
            UpgradeCode="E064DC76-1BE2-41A9-B6EA-7730683F55B7" Scope="perMachine" InstallerVersion="500">
-    <MajorUpgrade Schedule="afterInstallExecute" DowngradeErrorMessage="A newer version of Freshet is installed."/>
-    <Launch Condition="ALLUSERS = &quot;1&quot; AND NOT MSIINSTALLPERUSER" Message="Install Freshet for all users."/>
+    <MajorUpgrade Schedule="afterInstallExecute" DowngradeErrorMessage="더 새로운 버전의 Freshet이 이미 설치되어 있습니다."/>
+    <Launch Condition="ALLUSERS = &quot;1&quot; AND NOT MSIINSTALLPERUSER" Message="Freshet은 이 PC의 모든 사용자용으로만 설치할 수 있습니다."/>
     <MediaTemplate EmbedCab="yes"/>
+    <!-- Settings > Apps shows this icon; the Start menu shortcut takes Freshet.exe's own. -->
+    <Icon Id="Freshet.ico" SourceFile="$(var.Root)\src\Freshet\Assets\Freshet.ico"/>
+    <Property Id="ARPPRODUCTICON" Value="Freshet.ico"/>
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/BeepLabX/Freshet"/>
+    <!-- The wizard: welcome and licence, progress, finish with "start Freshet". -->
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)"/>
+    <WixVariable Id="WixUIDialogBmp" Value="$(var.Root)\release\installer-dialog.bmp"/>
+    <WixVariable Id="WixUIBannerBmp" Value="$(var.Root)\release\installer-banner.bmp"/>
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Freshet 실행"/>
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1"/>
+    <!-- Runs in the wizard's own process, which has the user's ordinary rights, so Freshet
+         never starts elevated from here. Passive and silent installs show no wizard. -->
+    <CustomAction Id="StartFreshet" FileRef="FreshetExe" ExeCommand="" Return="asyncNoWait"/>
+    <UI>
+      <ui:WixUI Id="WixUI_Minimal"/>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="StartFreshet"
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed"/>
+    </UI>
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="AppFolder" Name="Freshet">
         <!-- Made by the elevated steps, not installed: update = the downloaded MSI, tmp = TEMP for winget and installers. -->
@@ -30,7 +48,8 @@
       <Component Id="Application" Guid="{B050475D-D122-4310-AF9A-B599D7EB4B56}">
         <File Id="FreshetExe" Name="Freshet.exe" Source="$(var.Exe)" KeyPath="yes">
           <PermissionEx Sddl="$(var.FileAcl)"/>
-          <Shortcut Id="StartFreshet" Directory="ProgramMenuFolder" Name="Freshet" Advertise="yes" WorkingDirectory="AppFolder"/>
+          <!-- Not advertised: an advertised shortcut without its own icon shows a blank one. -->
+          <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="Freshet" Description="winget 앱을 한 번에 업데이트" Advertise="no" WorkingDirectory="AppFolder"/>
         </File>
       </Component>
       <Component Id="License"><File Source="$(var.Root)\LICENSE" Name="LICENSE.txt"><PermissionEx Sddl="$(var.FileAcl)"/></File></Component>

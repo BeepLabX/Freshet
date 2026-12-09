@@ -82,8 +82,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # 2.0-2.2 read only Assets; every feed keeps the 2.2.2 notice build for them.
-          gh release download v2.2.2 -p 'BeepLabX.Freshet-2.2.2-full.nupkg' -p 'releases.win.json' -p 'releases.win.json.sig' -D legacy
-          if ($LASTEXITCODE) { throw 'could not fetch the 2.2.2 notice release' }
+          # Taken from the current latest release, which carries it (older releases are deleted);
+          # package.ps1 checks that the feed's only Asset is that package and its hash.
+          gh release download -p 'BeepLabX.Freshet-2.2.2-full.nupkg' -p 'releases.win.json' -p 'releases.win.json.sig' -D legacy
+          if ($LASTEXITCODE) { throw 'could not fetch the 2.2.2 notice package from the latest release' }
           cargo run -q --release -p feed-sign -- verify legacy/releases.win.json $env:RELEASE_PUBKEY
           if ($LASTEXITCODE) { throw 'the 2.2.2 feed is not signed with the release key' }
       - name: Package

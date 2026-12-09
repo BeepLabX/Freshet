@@ -277,8 +277,9 @@ mod elevation {
     };
     use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
     use windows::Win32::System::Threading::{
-        CreateEventW, GetCurrentProcess, GetProcessId, GetProcessTimes, OpenProcess, OpenProcessToken,
-        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForMultipleObjects, WaitForSingleObject,
+        CreateEventW, GetCurrentProcess, GetExitCodeProcess, GetProcessId, GetProcessTimes, OpenProcess,
+        OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForMultipleObjects,
+        WaitForSingleObject,
     };
     use windows::Win32::UI::Shell::{
         FOLDERID_ProgramFiles, FOLDERID_System, KNOWN_FOLDER_FLAG, SEE_MASK_NOASYNC,
@@ -454,9 +455,22 @@ mod elevation {
                 Err(e) if [ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY].iter().any(|code| e.code() == code.to_hresult()) => {}
                 Err(e) => return Err(e.into()),
             }
-            if Instant::now() >= deadline || unsafe { WaitForSingleObject(raw(process), 50) } != WAIT_TIMEOUT {
-                return Err("관리자 권한 보조 프로세스와 연결하지 못했습니다. 같은 Windows 계정으로 승인했는지 확인하세요.".into());
+            let exited = if Instant::now() >= deadline {
+                unsafe { WaitForSingleObject(raw(process), 0) == WAIT_OBJECT_0 }
+            } else {
+                match unsafe { WaitForSingleObject(raw(process), 50) } {
+                    WAIT_TIMEOUT => continue,
+                    waited => waited == WAIT_OBJECT_0,
+                }
+            };
+            let base = "관리자 권한 보조 프로세스와 연결하지 못했습니다. 같은 Windows 계정으로 승인했는지 확인하세요.";
+            if exited {
+                let mut code = 0u32;
+                if unsafe { GetExitCodeProcess(raw(process), &mut code) }.is_ok() {
+                    return Err(format!("{base} (종료 코드 {code})").into());
+                }
             }
+            return Err(base.into());
         }
     }
 
@@ -844,6 +858,27 @@ mod elevation {
             drop(client);
             assert!(server.receive(5, Instant::now() + IO).is_err());
             assert!(unsafe { PeekNamedPipe(raw(&server.handle), None, 0, None, None, None) }.is_err());
+        }
+
+        #[test]
+        fn open_client_reports_exit_code_when_helper_exits_early() {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+            let cmd = Path::new(&known_folder(&FOLDERID_System).unwrap()).join("cmd.exe");
+            let mut child = std::process::Command::new(cmd)
+                .args(["/c", "exit", "7"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .unwrap();
+            assert_eq!(child.wait().unwrap().code(), Some(7));
+            let handle = OwnedHandle::from(child);
+            let name = pipe_name(&uuid::Uuid::new_v4().simple().to_string());
+            let err = open_client(&name, &handle).unwrap_err().to_string();
+            assert_eq!(
+                err,
+                "관리자 권한 보조 프로세스와 연결하지 못했습니다. 같은 Windows 계정으로 승인했는지 확인하세요. (종료 코드 7)"
+            );
         }
     }
 }

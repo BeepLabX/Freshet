@@ -14,7 +14,7 @@ use windows::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, AccessCheck, DACL_SECURITY_INFORMATION, DuplicateToken,
     GENERIC_MAPPING, GROUP_SECURITY_INFORMATION, GetAce, INHERIT_ONLY_ACE, LUID_AND_ATTRIBUTES,
     MapGenericMask, OWNER_SECURITY_INFORMATION, PRIVILEGE_SET, PSECURITY_DESCRIPTOR, PSID,
-    SecurityImpersonation, TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE,
+    SecurityIdentification, TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE,
     TOKEN_LINKED_TOKEN, TOKEN_QUERY, TokenElevation, TokenElevationType, TokenElevationTypeFull,
     TokenLinkedToken,
 };
@@ -172,11 +172,17 @@ fn evaluate_location(input: &LocationCheck<'_>) -> bool {
     true
 }
 
+fn identification_token(source: &OwnedHandle) -> Result<OwnedHandle, BoxError> {
+    let mut duplicate = HANDLE::default();
+    unsafe { DuplicateToken(raw(source), SecurityIdentification, &mut duplicate)? };
+    own(duplicate)
+}
+
 fn ordinary_token() -> Result<Option<OwnedHandle>, BoxError> {
     let mut handle = HANDLE::default();
     unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &mut handle)? };
     let token = own(handle)?;
-    let primary = if token_info::<TOKEN_ELEVATION>(&token, TokenElevation)?.TokenIsElevated == 0 {
+    let source = if token_info::<TOKEN_ELEVATION>(&token, TokenElevation)?.TokenIsElevated == 0 {
         token
     } else if token_info::<TOKEN_ELEVATION_TYPE>(&token, TokenElevationType)? == TokenElevationTypeFull {
         own(token_info::<TOKEN_LINKED_TOKEN>(&token, TokenLinkedToken)?.LinkedToken)?
@@ -185,9 +191,7 @@ fn ordinary_token() -> Result<Option<OwnedHandle>, BoxError> {
         // covers all principals outside the privileged SID allowlist.
         return Ok(None);
     };
-    let mut duplicate = HANDLE::default();
-    unsafe { DuplicateToken(raw(&primary), SecurityImpersonation, &mut duplicate)? };
-    Ok(Some(own(duplicate)?))
+    Ok(Some(identification_token(&source)?))
 }
 
 struct Descriptor(PSECURITY_DESCRIPTOR);
@@ -572,5 +576,23 @@ mod tests {
         let exe = candidates.iter().map(|rel| root.join(rel)).find(|path| path.is_file())
             .expect("expected at least one standard Windows executable in Program Files");
         ProtectedExe::open(exe, &[root]).map(|_| ()).unwrap();
+    }
+
+    #[test]
+    fn linked_token_duplicates_at_identification_level_for_access_check() {
+        use windows::Win32::Security::TokenElevationTypeDefault;
+
+        let mut handle = HANDLE::default();
+        unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &mut handle).unwrap() };
+        let token = own(handle).unwrap();
+        if token_info::<TOKEN_ELEVATION_TYPE>(&token, TokenElevationType).unwrap() == TokenElevationTypeDefault {
+            return;
+        }
+        let linked = own(token_info::<TOKEN_LINKED_TOKEN>(&token, TokenLinkedToken).unwrap().LinkedToken).unwrap();
+        let check_token = identification_token(&linked).unwrap();
+        let root = PathBuf::from(known_folder(&FOLDERID_ProgramFiles).unwrap());
+        let (dir, _) = open_node(&root, true).unwrap();
+        let (_, _, effective) = read_access(&dir, Some(&check_token)).unwrap();
+        assert_ne!(effective, 0);
     }
 }

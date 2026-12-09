@@ -10,6 +10,12 @@
 
 Slint는 GPL-3.0, 로열티 프리, 상용 사용권 중 하나로 쓸 수 있습니다. Freshet은 로열티 프리 사용권을 따르며, 이 사용권은 데스크톱 앱 배포를 허용하는 대신 Slint 사용 표시를 요구합니다. Freshet 소스 코드를 GPL로 공개할 의무는 생기지 않습니다.
 
+## WiX Toolset (설치 프로그램 빌드)
+
+- 출처: https://wixtoolset.org (CLI와 `WixToolset.UI.wixext` 5.0.2)
+- 사용권: Microsoft Reciprocal License(MS-RL)
+- 사용 범위: MSI를 만드는 빌드 도구입니다. 설치 마법사 화면 정의(WixUI_Minimal, 한국어 문구)와 사용권 화면의 인쇄 기능이 MSI 안에 들어가며, 설치된 Freshet 폴더에는 복사되지 않습니다. 마법사 그림은 `scripts/make-installer-art.ps1`이 Freshet 브랜드 마크로 만듭니다.
+
 ## Velopack
 
 - 출처: https://github.com/velopack/velopack
