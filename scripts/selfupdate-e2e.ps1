@@ -182,6 +182,7 @@ $log = Join-Path $env:TEMP 'remove-per-user-elevated.txt'
 cmd /c "`"$app`" --remove-per-user-test > `"$log`" 2>&1"
 Write-Output "[elevated] exit $LASTEXITCODE`n$(Get-Content $log -Raw)"
 if (-not (Test-Path "$legacy/Update.exe")) { $failures += 'an elevated start removed the per-user copy' }
+Remove-Item $legacy -Recurse -Force
 # A normal start removes it. The runner is an administrator with UAC off, so every
 # process it starts is elevated (runas /trustlevel too): use a throwaway standard
 # account, which lays out its own 2.2.x copy and runs the check in its own profile.
@@ -196,16 +197,19 @@ $out = 'C:\Users\Public\freshet-e2e'
 New-Item -ItemType Directory $out -Force | Out-Null
 icacls $out /grant "${name}:(OI)(CI)M" | Out-Null
 $log = Join-Path $out 'log.txt'
-$cmd = Join-Path $out 'run.cmd'
-[IO.File]::WriteAllText($cmd, (@(
-    '@echo off'
-    'mkdir "%LOCALAPPDATA%\BeepLabX.Freshet\current"'
-    'copy /y "%SystemRoot%\System32\whoami.exe" "%LOCALAPPDATA%\BeepLabX.Freshet\Update.exe" >nul'
-    "`"$app`" --remove-per-user-test > `"$log`" 2>&1"
-    "if exist `"%LOCALAPPDATA%\BeepLabX.Freshet`" (echo per-user copy: left>>`"$log`") else (echo per-user copy: gone>>`"$log`")"
-) -join "`r`n") + "`r`n")
+# Its own folders come from the known-folder API, as in the app: Start-Process
+# -Credential passes this runner's environment, so %LOCALAPPDATA% would be ours.
+$run = Join-Path $out 'run.ps1'
+[IO.File]::WriteAllText($run, @"
+`$legacy = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'BeepLabX.Freshet'
+New-Item -ItemType Directory "`$legacy\current" -Force | Out-Null
+Copy-Item "`$env:SystemRoot\System32\whoami.exe" "`$legacy\Update.exe" -Force
+"layout: `$legacy `$(Test-Path "`$legacy\Update.exe")" | Out-File '$log' -Encoding utf8
+& '$app' --remove-per-user-test 2>&1 | Out-File '$log' -Append -Encoding utf8
+"per-user copy: `$(if (Test-Path `$legacy) { 'left' } else { 'gone' })" | Out-File '$log' -Append -Encoding utf8
+"@)
 $cred = [pscredential]::new($name, (ConvertTo-SecureString $pw -AsPlainText -Force))
-Start-Process "$env:SystemRoot\System32\cmd.exe" -ArgumentList '/c', "`"$cmd`"" -Credential $cred -LoadUserProfile -WorkingDirectory $out -Wait
+Start-Process "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$run`"" -Credential $cred -LoadUserProfile -WorkingDirectory $out -Wait
 $result = if (Test-Path $log) { Get-Content $log -Raw } else { 'no output' }
 Write-Output "[standard user] $result"
 if ($result -notmatch 'elevated false' -or $result -notmatch 'removed true' -or $result -notmatch 'per-user copy: gone') {
