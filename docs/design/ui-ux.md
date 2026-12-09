@@ -1,6 +1,6 @@
 # Freshet 2.x UI·UX 재설계안
 
-> **상태**: 설계안 (구현 전 검토 문서)  
+> **상태**: P0(제안 1·2·3) 구현 완료 (P1·P2 미구현)  
 > **기준 리비전**: `origin/main` `ace99c1` (v2.2.1, Rust + Slint 1.19.1)  
 > **범위 밖**: 창 제목표시줄·캡션 버튼(`src/freshet-app/ui/caption.slint`, `src/freshet-app/src/platform.rs`의 `custom_caption`)은 별도 워커 담당이므로 **접점 계약만 명시**합니다.
 
@@ -613,3 +613,41 @@ Windows 11 설정·Microsoft Store·파일 탐색기가 공유하는 **중립 Mi
 - `cargo run -p freshet -- --preview --theme dark` 및 `--theme light`에서 4개 탭 + 확인창 + 진행 중 + 완료/실패 + 빈 상태 확인.
 - 최소 창 크기(`1000×660`) 및 Windows 고대비 모드 확인.
 - CI 워크플로(`measure`, `clicks.ps1`, `compat-1x.ps1`) 통과 및 스크린샷 회귀 검토.
+
+---
+
+## 8. P0 구현 결과 (v2.3)
+
+7절 우선순위표의 **P0 3개 항목(제안 1·2·3)**만 구현했습니다. P1·P2는 범위 밖으로 유지했습니다.
+
+### 구현 내역
+1. **제안 1 (`theme.slint`, `widgets.slint`, `app.slint`)**
+   - `theme.slint`을 3.1절 무채색 Fluent 2(Mica 폴백) 토큰(`bg` `#202020`/`#F3F3F3`, `layer` `#272727`/`#F9F9F9`, `surface` `#2C2C2C`/`#FFFFFF`, `nav-active` `#333333`/`#E9E9E9`, 다크 `accent` `#4CC2FF` + `on-accent` `#000000` 등)으로 교체하고 다크·라이트·고대비 분기를 모두 유지했습니다.
+   - 사이드바 그라데이션·좌측 파란 막대·남색 박스·슬라이딩 하이라이트·파란 원형 배지를 제거하고 대안 A(중립 회색 면 `nav-active` + `SemiBold` 텍스트 + 중립 캡슐 배지)로 전환했습니다.
+   - 사이드바 폭을 `200px`로 정리하고 `"관리"`/`"기록과 설정"` 섹션 라벨을 제거했으며, `설정`과 버전 버튼을 하단 구분선 아래 고정했습니다.
+2. **제안 2 (`widgets.slint`, `app.slint`, `app.rs`)**
+   - `Button`의 세로 그라데이션·파란 글로우 그림자·호버 `y: -1px` 부유를 제거하고 단색 평면 `4px` 곡률(`32px`/`28px`)로 통일했습니다.
+   - `Card`·`SettingsCard`·`RunBanner`의 `drop-shadow`와 완료 배너 초록 그라데이션을 제거하고 평면 `1px` 테두리(`radius: 8px`)로 바꿨습니다.
+   - `SettingsCard` 섹션 제목을 카드 밖 상단으로 분리해 설정 화면을 평탄화했습니다. `AboutSlint`는 Slint 라이선스 고지 요건 유지를 위해 교체하지 않고 그대로 두었습니다.
+   - `ProgressLine`·`BusyBar`를 `3px` 단색 바로 바꾸고 `Sheen`·그라데이션을 제거했으며, `Enter` 페이지 슬라이드·행 캐스케이드(`Updates.cascade` 및 `cascade_timer`)·`SettingsCard` 순차 지연·`DoneMark`/`Check`/`Toggle` 오버슈트 및 늘어남·`VersionButton` 펄스·`Sheet` 상승 모션을 제거했습니다.
+3. **제안 3 (`app.slint`, `widgets.slint`, `app.rs`)**
+   - 업데이트 목록의 기본 상태(`업데이트 가능`) 초록 알약을 숨겨 예외·진행·결과 상태(`앱 재시작 필요`, `실패 · 관리자 권한 필요`, `보류됨`, `건너뜀`, `업데이트 중…` 등)만 `StatusPill`(`22px`, `radius: 4px`, `1px` 시맨틱 테두리)로 드러나도록 정리했습니다. 스크린 리더용 `accessible-label`은 기존 상태 문구를 유지합니다.
+   - `예상 다운로드` 열과 푸터 용량 요약을 중립색(`Theme.muted`/`Theme.subtle`)으로 변경하고 열 수치를 우측 정렬했습니다. 용량 미확인 항목은 `"확인 불가"` 표기를 유지합니다.
+   - `현재 버전`·`새 버전` 두 열을 단일 `버전` 열(`installed → available`, 새 버전만 `Theme.text` + `600`)로 통합하고, `winget` 외 원본 표기는 패키지 ID 줄(`id · source`)로 합쳤습니다.
+   - 6색 파스텔 폴백 아이콘 타일(`COLORS`)을 제거해 무채색 중립 타일(`surface-alt` + `1px border`)로 통일하고, 행 높이를 `48px`로 정리했습니다.
+   - 장식성 파란 알약(제목 아래 `N개 업데이트`)과 `EmptyState` 파란 원을 중립 톤으로 전환했습니다.
+4. **호환·보존**
+   - `scripts/clicks.ps1`이 의존하는 모든 UIA 이름(`앱 업데이트`, `업데이트 이력`, `설정`, `숨김 목록`, `업데이트 검색`, `표시된 앱 전체 선택`, `선택한 앱 업데이트`, `업데이트 시작`, `현재 앱 완료 후 중지`, 약관 동의 체크박스)과 첫 탭 위 제목 배치 계약을 유지했습니다.
+   - `caption.slint`, `platform.rs`, `main.rs` 및 `ReviewBox` 내부 관리자 권한 문구·로직은 건드리지 않았습니다.
+
+### 전후 비교 스크린샷 (`--preview`, `1600×1050` @ 125% DPI)
+| 화면 | 변경 전 | 변경 후 |
+|---|---|---|
+| 앱 업데이트 (다크) | [updates-dark.png](img/updates-dark.png) | [after-updates-dark.png](img/after-updates-dark.png) |
+| 앱 업데이트 (라이트) | [updates-light.png](img/updates-light.png) | [after-updates-light.png](img/after-updates-light.png) |
+| 설정 (다크) | [settings-dark.png](img/settings-dark.png) | [after-settings-dark.png](img/after-settings-dark.png) |
+| 업데이트 이력 (다크) | [history-dark.png](img/history-dark.png) | [after-history-dark.png](img/after-history-dark.png) |
+
+### 남은 참고 사항
+- **제목표시줄 접점(`caption.slint:49`)**: 다크 모드에서 `Theme.on-accent`를 Fluent 기준 `#000000`으로 변경함에 따라, `caption.slint` 닫기 버튼 호버(`#C42B1C` 배경) 아이콘 색이 `Theme.on-accent`를 참조하면 다크 모드에서 검정 `×`로 보일 수 있습니다. 제목표시줄 워커/통합 단계에서 닫기 버튼 호버 글리프 색을 고대비 외 `#FFFFFF`로 고정하는 검토가 필요합니다.
+- **미확인 항목**: Windows 고대비 테마 실기기 전환 및 CI 전용 `scripts/clicks.ps1` 실행은 로컬에서 수행하지 않았습니다(UIA 이름·배치 계약은 코드로 검증).

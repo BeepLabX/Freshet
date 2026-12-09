@@ -1,32 +1,32 @@
-# Checks Freshet 2.0 updating itself, end to end, on a throwaway Windows VM (CI only).
+# Checks Freshet updating itself through the per-machine MSI, end to end, on a
+# throwaway Windows VM (CI only).
 #
-# Installs an "old" build with Velopack's Setup, serves feeds from 127.0.0.1 and runs
-# the app's headless --update-test against them: a missing signature, a tampered feed,
-# a feed signed by another key and a corrupted package must all leave the old version
-# in place; the genuine signed feed must update it. Settings and history in
-# %LOCALAPPDATA%\Freshet must come through byte for byte.
+# A: installs an "old" MSI, serves feeds from 127.0.0.1 and runs the app's headless
+#    --update-test: a missing signature, a tampered feed, a feed signed by another key
+#    and a corrupted MSI must all leave the old version in place; the genuine signed
+#    feed must update it through the elevated --install-msi step.
+# B: lays out a 2.2.x per-user copy (%LOCALAPPDATA%\BeepLabX.Freshet with a stand-in
+#    Update.exe) and checks that the first normal start of the MSI copy removes it.
+#    2.x is never moved to the MSI automatically.
+# C: removes the MSI and checks nothing is left in Program Files.
+# Settings and history in %LOCALAPPDATA%\Freshet must come through byte for byte.
 #
-# Never run this on a real PC: it installs and updates Freshet for the current user.
+# Never run this on a real PC: it installs, updates and removes Freshet machine-wide.
 param(
     [Parameter(Mandatory)] [string] $Exe,      # Freshet.exe built with --features verify and FRESHET_UPDATE_PUBKEY
+
     [Parameter(Mandatory)] [string] $Secret,   # throwaway signing seed matching that key
     [Parameter(Mandatory)] [string] $OtherSecret,
-    [string] $Old = '1.9.0',
-    [string] $New = '1.9.1'
+    [string] $Old = '9.0.0',
+    [string] $New = '9.0.1'
 )
 $ErrorActionPreference = 'Stop'
-if (-not $env:CI) { throw 'CI only: this installs Freshet for the current user.' }
+if (-not $env:CI) { throw 'CI only: this installs Freshet for all users.' }
 
 $work = Join-Path $PWD 'e2e'
 Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
-New-Item -ItemType Directory "$work/pub", "$work/feeds" -Force | Out-Null
-Copy-Item $Exe "$work/pub/Freshet.exe"
+New-Item -ItemType Directory "$work/feeds" -Force | Out-Null
 
-function Pack($version, $out) {
-    vpk pack --packId BeepLabX.Freshet --packTitle Freshet --packVersion $version `
-        --packDir "$work/pub" --mainExe Freshet.exe --runtime win-x64 --outputDir $out
-    if ($LASTEXITCODE) { throw "vpk pack $version failed" }
-}
 function Sign($feed, $secret) {
     $env:FRESHET_FEED_KEY = $secret
     $saved = $env:FRESHET_UPDATE_PUBKEY
@@ -37,37 +37,31 @@ function Sign($feed, $secret) {
     Remove-Item Env:FRESHET_FEED_KEY
     if ($code) { throw "feed-sign failed for $feed" }
 }
+function Package($version, $out) {
+    & (Join-Path $PSScriptRoot 'package.ps1') -Exe $Exe -Version $version -OutDir $out | Out-Host
+}
 
-Pack $Old "$work/old"
-Pack $New "$work/new"
-# The feed holds exactly what a release publishes (see release.yml), so updating must
-# work without Velopack's legacy RELEASES and assets.win.json files.
-Get-ChildItem "$work/new" | Where-Object Name -notin 'BeepLabX.Freshet-win-Setup.exe', "BeepLabX.Freshet-$New-full.nupkg", 'releases.win.json' | Remove-Item
-Get-ChildItem "$work/new" | Format-Table Name, Length
+Package $Old "$work/old"
+Package $New "$work/new"
 
 # Feeds: the genuine one and four that must be refused.
 $good = "$work/feeds/good"
 Copy-Item "$work/new" $good -Recurse
 Sign "$good/releases.win.json" $Secret
-
 $nosig = "$work/feeds/nosig"
 Copy-Item "$work/new" $nosig -Recurse
-
 $tampered = "$work/feeds/tampered"
 Copy-Item $good $tampered -Recurse
-# Still valid JSON with the same assets, but not the bytes that were signed.
 [IO.File]::AppendAllText("$tampered/releases.win.json", ' ')
-
 $otherkey = "$work/feeds/otherkey"
 Copy-Item "$work/new" $otherkey -Recurse
 Sign "$otherkey/releases.win.json" $OtherSecret
-
 $corrupt = "$work/feeds/corrupt"
 Copy-Item $good $corrupt -Recurse
-$pkg = Get-ChildItem $corrupt -Filter '*-full.nupkg' | Select-Object -First 1
-$bytes = [IO.File]::ReadAllBytes($pkg.FullName)
+$msi = Get-ChildItem $corrupt -Filter '*.msi' | Select-Object -First 1
+$bytes = [IO.File]::ReadAllBytes($msi.FullName)
 for ($i = $bytes.Length - 4096; $i -lt $bytes.Length - 2048; $i++) { $bytes[$i] = $bytes[$i] -bxor 0x5A }
-[IO.File]::WriteAllBytes($pkg.FullName, $bytes)
+[IO.File]::WriteAllBytes($msi.FullName, $bytes)
 
 # Settings and history as 1.x wrote them.
 $data = Join-Path $env:LOCALAPPDATA 'Freshet'
@@ -115,16 +109,19 @@ function DataHashes {
 }
 $before = DataHashes
 
-function StopFreshet {
-    Get-Process Freshet -ErrorAction SilentlyContinue | Stop-Process -Force
+function StopFreshet { Get-Process Freshet -ErrorAction SilentlyContinue | Stop-Process -Force }
+function Registered { (Get-ItemProperty 'HKLM:\Software\BeepLabX\Freshet' -ErrorAction SilentlyContinue).Version }
+function WaitRegistered($version) {
+    $deadline = (Get-Date).AddMinutes(3)
+    while ((Registered) -ne $version -and (Get-Date) -lt $deadline) { Start-Sleep 3 }
+    Start-Sleep 5
+    StopFreshet
+    return (Registered) -eq $version
 }
-
-$setup = Get-ChildItem "$work/old" -Filter '*Setup.exe' | Select-Object -First 1
-Start-Process $setup.FullName -ArgumentList '--silent' -Wait
-Start-Sleep 5
-StopFreshet
-$app = Join-Path $env:LOCALAPPDATA 'BeepLabX.Freshet/current/Freshet.exe'
-if (-not (Test-Path $app)) { throw "not installed at $app" }
+function Msiexec([string[]]$arguments) {
+    $p = Start-Process "$env:SystemRoot\System32\msiexec.exe" -ArgumentList $arguments -Wait -PassThru
+    if ($p.ExitCode -notin 0, 3010) { throw "msiexec $($arguments -join ' ') exited $($p.ExitCode)" }
+}
 
 $server = Start-Process python -ArgumentList '-m', 'http.server', '8765', '--bind', '127.0.0.1', '--directory', "$work/feeds" -PassThru -WindowStyle Hidden
 $deadline = (Get-Date).AddSeconds(60)
@@ -134,11 +131,10 @@ while ($true) {
 }
 
 $failures = @()
-function UpdateTest($feed, $expectCode, $expectCurrent) {
+function UpdateTest($app, $feed, $expectCode, $expectCurrent) {
+    # The elevated step inherits this on the runner (already elevated, so runas starts it directly).
     $env:FRESHET_UPDATE_FEED = "http://127.0.0.1:8765/$feed/"
-    # A GUI-subsystem exe: cmd /c waits for it (and not for the updater it may start)
-    # and gives it a stdout file.
-    $log = Join-Path $work "$feed-$expectCode.txt"
+    $log = Join-Path $work "$feed-$expectCode-$(Get-Random).txt"
     cmd /c "`"$app`" --update-test > `"$log`" 2>&1"
     $code = $LASTEXITCODE
     $out = Get-Content $log -Raw
@@ -147,28 +143,56 @@ function UpdateTest($feed, $expectCode, $expectCurrent) {
     if ($out -notmatch "current $([regex]::Escape($expectCurrent))") { $script:failures += "$feed`: current version is not $expectCurrent" }
 }
 
-UpdateTest nosig 5 $Old
-UpdateTest tampered 5 $Old
-UpdateTest otherkey 5 $Old
-UpdateTest corrupt 6 $Old
-UpdateTest good 0 $Old
-
-# The updater waits for the test process to exit, swaps the folder and restarts the app.
-$deadline = (Get-Date).AddMinutes(3)
-do {
-    Start-Sleep 3
-    $nuspec = Get-ChildItem (Join-Path $env:LOCALAPPDATA 'BeepLabX.Freshet/current') -Filter 'sq.version' -ErrorAction SilentlyContinue
-    $done = $nuspec -and ((Get-Content $nuspec.FullName -Raw) -match "<version>$([regex]::Escape($New))</version>")
-} until ($done -or (Get-Date) -gt $deadline)
-Start-Sleep 5
-StopFreshet
-if (-not $done) {
-    $failures += 'the updater did not install the new version within 3 minutes'
-    Get-ChildItem (Join-Path $env:LOCALAPPDATA 'BeepLabX.Freshet') -Recurse -Depth 2 | Format-Table FullName, Length
+# --- A: per-machine update -------------------------------------------------------
+Msiexec @('/i', (Get-ChildItem "$work/old" -Filter '*.msi')[0].FullName, '/qn', '/norestart')
+$app = Join-Path $env:ProgramFiles 'Freshet\Freshet.exe'
+if (-not (Test-Path $app)) { throw "not installed at $app" }
+if ((Registered) -ne $Old) { throw "registered version is $(Registered), expected $Old" }
+# Built-in Users may read and run, never write: that is what makes elevation safe.
+$unsafe = [Security.AccessControl.FileSystemRights]'Write, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership'
+foreach ($path in (Split-Path $app), $app) {
+    $acl = Get-Acl $path
+    $bad = $acl.Access | Where-Object {
+        $sid = $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
+        $_.AccessControlType -eq 'Allow' -and $sid -in 'S-1-5-32-545', 'S-1-5-11', 'S-1-1-0', 'S-1-5-4' -and ($_.FileSystemRights -band $unsafe)
+    }
+    if ($bad -or $acl.Owner -notmatch 'Administrators|SYSTEM') { $failures += "unsafe ACL on $path`: $($acl.Sddl)" }
 }
 
-UpdateTest good 4 $New
+UpdateTest $app nosig 5 $Old
+UpdateTest $app tampered 5 $Old
+UpdateTest $app otherkey 5 $Old
+UpdateTest $app corrupt 6 $Old
+UpdateTest $app good 0 $Old
+if (-not (WaitRegistered $New)) { $failures += "the MSI update did not register $New within 3 minutes" }
+UpdateTest $app good 4 $New
 
+# --- B: a 2.2.x per-user copy is removed on the first normal start ----------------
+$legacy = Join-Path $env:LOCALAPPDATA 'BeepLabX.Freshet'
+function LegacyLayout {
+    New-Item -ItemType Directory "$legacy/current" -Force | Out-Null
+    # Stand-in uninstaller that exits at once whatever its arguments; Velopack's own
+    # uninstaller is tested by Velopack and by the 2.2.2 release.
+    Copy-Item "$env:SystemRoot\System32\whoami.exe" "$legacy/Update.exe" -Force
+}
+# The runner is elevated: a start from here must leave the per-user copy alone,
+# because nothing from a user-writable folder may run elevated.
+LegacyLayout
+Start-Process $app
+Start-Sleep 15
+StopFreshet
+if (-not (Test-Path "$legacy/Update.exe")) { $failures += 'an elevated start removed the per-user copy' }
+# A normal-user token (runas /trustlevel): this one removes it.
+Start-Process "$env:SystemRoot\System32\runas.exe" -ArgumentList '/trustlevel:0x20000', "`"$app`""
+$deadline = (Get-Date).AddMinutes(2)
+while ((Test-Path $legacy) -and (Get-Date) -lt $deadline) { Start-Sleep 2 }
+StopFreshet
+if (Test-Path $legacy) { $failures += 'a normal start of the MSI copy left the 2.2.x per-user copy behind' }
+Remove-Item $legacy -Recurse -Force -ErrorAction SilentlyContinue
+# --- C: uninstall leaves no files behind ------------------------------------------
+Msiexec @('/x', (Get-ChildItem "$work/new" -Filter '*.msi')[0].FullName, '/qn', '/norestart')
+$folder = Join-Path $env:ProgramFiles 'Freshet'
+if (Test-Path $folder) { $failures += "uninstall left $folder behind: $((Get-ChildItem $folder -Recurse -Force).FullName -join ', ')" }
 Stop-Process $server -Force -ErrorAction SilentlyContinue
 $after = DataHashes
 if (Compare-Object $before $after) {
@@ -181,4 +205,4 @@ if ($failures) {
     exit 1
 }
 Write-Output 'self-update e2e: all checks passed'
-exit 0  # the last --update-test left exit code 4 behind
+exit 0

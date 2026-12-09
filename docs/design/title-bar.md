@@ -46,3 +46,12 @@
 5. Windows 10과 11에서 100/125/150/200% 배율, 서로 다른 배율과 음수 좌표 모니터 이동, 화면 네 가장자리 크기 조절, 최대화·복원·작업 표시줄 자동 숨김, 드래그·더블클릭·스냅·Win+방향키·11의 최대화 호버 메뉴, 그림자·모서리·비활성 상태를 확인한다. 라이트/다크·고대비 전환, 내레이터/UIA 이름·실행·키보드, 대화상자 표시 중 버튼, 실패 경로를 확인한다. `cargo run -p freshet -- --preview`로 확인하고 동작 변경 시 `cargo test -p freshet-core --features net`을 실행한다. 실제 패키지 설치와 자체 업데이트는 실행하지 않는다.
 
 기존 `windows` 0.62.2에 `Win32_Foundation`, `Win32_Graphics_Dwm`, `Win32_Graphics_Gdi`, `Win32_UI_HiDpi`, `Win32_UI_Input_KeyboardAndMouse`, `Win32_UI_WindowsAndMessaging`, `Win32_UI_Accessibility`가 이미 선언되어 있다 (`src/freshet-app/Cargo.toml:31`). 위 설계에 새 크레이트는 필요 없다. 대안으로 `SetWindowSubclass`를 채택하면 `Win32_UI_Controls` 기능을 추가해야 하며, 기존 의존성을 재사용하고 새 의존성을 도입하지 않는다. 기존 버전 표기는 Cargo의 범위 지정이므로 의존성을 수정하는 구현에서는 지침에 맞게 `windows = "=0.62.2"`로 고정을 검토한다.
+
+
+## v2.3 구현 결과
+
+Windows 11, DPI 120(125%)의 소스 preview에서 초기 0ms 타이머의 HWND는 0이었다. Slint 1.19.1은 시작 시 `new_events`에서 타이머를 처리한 뒤 `resumed`에서 winit 창을 생성하므로, 기존 코드는 HWND를 얻기 전에 DWM 설정과 캡션 설치를 시도하고 소유 HWND에도 0을 저장했다. 수정 전 상단 비클라이언트 높이는 약 38 물리 px(비 DPI 인식 측정 31 가상 px), 수정 후에는 0 물리 px였다.
+
+창 생성 완료 future를 기다린 뒤 세 작업을 수행한다. 계측에서 수정 후 HWND는 0이 아니었고 `SetWindowLongPtrW`는 이전 프로시저를 반환했으며 `SetWindowPos`와 DWM의 다크·캡션·텍스트 속성 설정은 성공했다. 125%에서 최대화 버튼의 `HTMAXBUTTON`, 빈 영역의 `HTCAPTION`, 위쪽 `HTTOP`과 시스템 명령을 통한 최대화·복원을 확인했다. 실제 스냅 메뉴와 마우스 리사이즈, 다른 배율 및 접근성은 확인하지 못했다.
+
+변경 전 캡처는 화면에서 직접 획득했으나 일부가 화면 밖이었다. 변경 후 창은 다른 전체 화면 창에 가려 직접 화면 캡처에 실패해 `PrintWindow` 이미지로 대체했으며, 실제 화면 증거는 위 창·클라이언트 좌표에 한정된다.

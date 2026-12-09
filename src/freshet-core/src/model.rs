@@ -250,7 +250,7 @@ impl HiddenPackage {
 }
 
 /// How an installer is asked to run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InstallUi {
     /// `--silent`.
     Silent,

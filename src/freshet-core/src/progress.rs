@@ -55,6 +55,10 @@ fn display_size(value: &str, unit: &str) -> String {
 }
 
 impl UpdateProgress {
+    pub fn awaiting_elevation(&mut self) {
+        self.set(0, "Windows 권한 확인 대기 중", "Windows 권한 확인 창에서 이번 업데이트를 승인하세요.".into());
+    }
+
     fn set(&mut self, rank: u8, phase: &str, detail: String) {
         if rank >= self.rank {
             self.rank = rank;

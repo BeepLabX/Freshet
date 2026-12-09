@@ -5,7 +5,8 @@
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::engine::{self, Attempt, Commands, Hooks};
+use crate::elevation::Target;
+use crate::engine::{self, Attempt, Commands, Elevation, ElevationCancelled, Hooks};
 use crate::model::{HiddenPackage, HistoryEntry, InstallChoice, Package, Preferences, SkippedVersion, Tone};
 use crate::sizes::{self, SizeState};
 use crate::storage::Storage;
@@ -336,6 +337,7 @@ impl Tally {
 }
 
 pub enum QueueEvent<'a> {
+    AwaitingElevation,
     /// The package at this queue position is about to run.
     Next(usize),
     Started(&'a HistoryEntry),
@@ -349,13 +351,48 @@ pub enum QueueEvent<'a> {
 /// writing history stops the queue and is returned with the tally.
 pub fn run_queue(storage: &Storage, commands: &dyn Commands, queue: &[Package], attempt: &dyn Fn(&Package) -> Attempt, stop: &AtomicBool, delay: &dyn Fn(), events: &mut dyn FnMut(QueueEvent)) -> (Tally, Option<String>) {
     let mut tally = Tally { total: queue.len(), ..Default::default() };
-    for (i, p) in queue.iter().enumerate() {
+    let mut targets = Vec::new();
+    let attempts: Vec<_> = queue.iter().map(|p| {
+        let attempt = attempt(p);
+        let target_index = attempt.elevated.then(|| {
+            let target = Target::new(p, &attempt);
+            target.validate()?;
+            let index = targets.len();
+            targets.push(target);
+            Ok(index)
+        });
+        (attempt, target_index)
+    }).collect();
+    let mut approval = if targets.is_empty() || stop.load(Ordering::Relaxed) {
+        Ok(None)
+    } else {
+        events(QueueEvent::AwaitingElevation);
+        commands.start_elevated_batch(&targets)
+    };
+    let declined = approval.as_ref().is_err_and(|e| e.is::<ElevationCancelled>());
+    for (i, (p, (attempt, target_index))) in queue.iter().zip(&attempts).enumerate() {
         if stop.load(Ordering::Relaxed) {
-            break;
+            if !declined {
+                break;
+            }
+            if !attempt.elevated {
+                continue;
+            }
         }
+        let elevation = match (target_index, &mut approval) {
+            (Some(_), Err(error)) if declined => Elevation::Rejected(error),
+            (Some(Err(error)), _) => Elevation::Rejected(error),
+            (Some(Ok(_)), Err(error)) => Elevation::Rejected(error),
+            (Some(Ok(index)), Ok(Some(batch))) => Elevation::Batch(batch.as_mut(), *index),
+            (None, Ok(Some(batch))) => {
+                batch.keep_alive();
+                Elevation::Simulate
+            }
+            _ => Elevation::Simulate,
+        };
         events(QueueEvent::Next(i));
         let events = std::cell::RefCell::new(&mut *events);
-        let result = engine::execute(storage, commands, p, &attempt(p), Hooks {
+        let result = engine::execute_item(storage, commands, p, attempt, elevation, Hooks {
             started: &mut |h| (events.borrow_mut())(QueueEvent::Started(h)),
             progress: &mut |t| (events.borrow_mut())(QueueEvent::Progress(t)),
             verifying: &mut || (events.borrow_mut())(QueueEvent::Verifying),

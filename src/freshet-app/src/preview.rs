@@ -12,7 +12,7 @@ use freshet_core::model::{HiddenPackage, HistoryEntry, InstallChoice, InstallUi,
 use freshet_core::storage::Storage;
 use freshet_core::winget::{CommandResult, Scan};
 
-use crate::backend::{Backend, BoxError};
+use crate::backend::{Backend, BoxError, ELEVATION_INSTALL_REQUIRED};
 use crate::icons::Icon;
 
 const NAMES: &[(&str, &str, &str)] = &[
@@ -32,10 +32,11 @@ const NAMES: &[(&str, &str, &str)] = &[
 pub struct Preview {
     packages: Vec<Package>,
     installed: Mutex<HashSet<String>>,
+    protected_install: bool,
 }
 
 impl Preview {
-    pub fn new(rows: usize) -> Self {
+    pub fn new(rows: usize, protected_install: bool) -> Self {
         let packages = (0..rows)
             .map(|i| {
                 let (name, id, source) = NAMES[i % NAMES.len()];
@@ -49,7 +50,7 @@ impl Preview {
                 }
             })
             .collect();
-        Self { packages, installed: Mutex::new(HashSet::new()) }
+        Self { packages, installed: Mutex::new(HashSet::new()), protected_install }
     }
 
     /// Sample settings and history in the throwaway folder: one held app, one
@@ -117,6 +118,18 @@ impl Backend for Preview {
         self
     }
 
+    fn elevation_allowed(&self) -> Result<(), BoxError> {
+        if !self.protected_install {
+            return Err(ELEVATION_INSTALL_REQUIRED.into());
+        }
+        Ok(())
+    }
+
+    fn check_elevation(&self, target: &freshet_core::elevation::Target) -> Result<(), BoxError> {
+        self.elevation_allowed()?;
+        target.validate()
+    }
+
     fn estimate(&self, p: &Package, cancel: &AtomicBool) -> Result<SizeEstimate, Cancelled> {
         if !Self::wait(cancel, Duration::from_millis(40)) {
             return Err(Cancelled);
@@ -163,6 +176,7 @@ impl Commands for Preview {
 
     /// No prompt and nothing elevated: the same simulated install, written to the log as the helper would.
     fn run_elevated(&self, p: &Package, ui: InstallUi, all_users: bool, log: &std::path::Path, progress: &mut dyn FnMut(&str), timeout: Duration) -> Result<CommandResult, BoxError> {
+        self.elevation_allowed()?;
         let args = freshet_core::winget::upgrade_arguments_for(p, ui, all_users)?;
         let mut file = std::fs::OpenOptions::new().append(true).open(log)?;
         let mut both = |t: &str| {

@@ -1,0 +1,44 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <?define FolderAcl = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;BU)" ?>
+  <?define FileAcl = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FRFX;;;BU)" ?>
+  <Package Name="Freshet" Manufacturer="BeepLabX" Version="$(var.Version)"
+           UpgradeCode="E064DC76-1BE2-41A9-B6EA-7730683F55B7" Scope="perMachine" InstallerVersion="500">
+    <MajorUpgrade Schedule="afterInstallExecute" DowngradeErrorMessage="A newer version of Freshet is installed."/>
+    <Launch Condition="ALLUSERS = &quot;1&quot; AND NOT MSIINSTALLPERUSER" Message="Install Freshet for all users."/>
+    <MediaTemplate EmbedCab="yes"/>
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="AppFolder" Name="Freshet">
+        <!-- Made by the elevated steps, not installed: update = the downloaded MSI, tmp = TEMP for winget and installers. -->
+        <Directory Id="UpdateFolder" Name="update"/>
+        <Directory Id="TmpFolder" Name="tmp"/>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder"/>
+    <Feature Id="Freshet" Title="Freshet" Level="1">
+      <ComponentGroupRef Id="Payload"/>
+    </Feature>
+    <ComponentGroup Id="Payload" Directory="AppFolder">
+      <Component Id="InstallDirectory" Guid="{C8B682CA-DD6C-419E-9C71-9ABE321A2614}" KeyPath="yes">
+        <CreateFolder><PermissionEx Sddl="$(var.FolderAcl)"/></CreateFolder>
+        <!-- Removed on uninstall only: upgrades run afterInstallExecute, so this shared
+             component stays installed while msiexec reads the MSI from update\. -->
+        <RemoveFile Id="UpdateFiles" Directory="UpdateFolder" Name="*" On="uninstall"/>
+        <RemoveFolder Id="UpdateDir" Directory="UpdateFolder" On="uninstall"/>
+        <RemoveFile Id="TmpFiles" Directory="TmpFolder" Name="*" On="uninstall"/>
+        <RemoveFolder Id="TmpDir" Directory="TmpFolder" On="uninstall"/>
+      </Component>
+      <Component Id="Application" Guid="{B050475D-D122-4310-AF9A-B599D7EB4B56}">
+        <File Id="FreshetExe" Name="Freshet.exe" Source="$(var.Exe)" KeyPath="yes">
+          <PermissionEx Sddl="$(var.FileAcl)"/>
+          <Shortcut Id="StartFreshet" Directory="ProgramMenuFolder" Name="Freshet" Advertise="yes" WorkingDirectory="AppFolder"/>
+        </File>
+      </Component>
+      <Component Id="License"><File Source="$(var.Root)\LICENSE" Name="LICENSE.txt"><PermissionEx Sddl="$(var.FileAcl)"/></File></Component>
+      <Component Id="Fonts"><File Source="$(var.Root)\src\Freshet\Assets\Fonts\OFL.txt" Name="Pretendard-OFL.txt"><PermissionEx Sddl="$(var.FileAcl)"/></File></Component>
+      <Component Id="Notices"><File Source="$(var.Notices)" Name="THIRD-PARTY-NOTICES.txt"><PermissionEx Sddl="$(var.FileAcl)"/></File></Component>
+      <Component Id="Registration">
+        <RegistryValue Root="HKLM" Key="Software\BeepLabX\Freshet" Name="Version" Type="string" Value="$(var.Version)" KeyPath="yes"/>
+      </Component>
+    </ComponentGroup>
+  </Package>
+</Wix>

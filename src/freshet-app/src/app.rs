@@ -11,13 +11,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::Local;
+use freshet_core::elevation::{Target, review_rejections};
 use freshet_core::engine::Attempt;
 use freshet_core::list::{QueueEvent, Tally, UpdateList, run_queue};
 use freshet_core::model::{HistoryEntry, InstallUi, Preferences, Tone};
 use freshet_core::progress::UpdateProgress;
 use freshet_core::sizes::SizeState;
 use freshet_core::storage::{self, Storage};
-use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 
 use crate::backend::Backend;
 use crate::selfupdate::{self, Info, Updater};
@@ -27,7 +28,6 @@ use crate::{About, AppWindow, Dialog, HiddenRow, History, HistoryRow, Hidden, Re
 const STORE: &str = "ms-windows-store://pdp/?ProductId=9NBLGGH4NNS1";
 const WINGET_HELP: &str = "https://learn.microsoft.com/windows/package-manager/winget/";
 const SIZE_NOTE: &str = " · 추가 다운로드·의존 패키지는 별도입니다.";
-const COLORS: &[u32] = &[0x3182F6, 0x477163, 0xA46B14, 0xBE4545, 0x7C4DDB, 0x1D8FA8];
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -112,7 +112,7 @@ pub struct App {
     /// Which history entries the search shows, in order.
     history_shown: Vec<usize>,
     notes_busy: bool,
-    /// The review's running-app check hasn't come back yet.
+    /// The review's eligibility or running-app check hasn't come back yet.
     checking: bool,
     updater: Option<Arc<Updater>>,
     /// A newer Freshet the feed offers, once checked.
@@ -126,7 +126,6 @@ pub struct App {
     prerelease: Arc<AtomicBool>,
     _update_timer: slint::Timer,
     notify_timer: slint::Timer,
-    cascade_timer: slint::Timer,
     _log_timer: slint::Timer,
 }
 
@@ -197,7 +196,6 @@ impl App {
             prerelease: Arc::new(AtomicBool::new(false)),
             _update_timer: slint::Timer::default(),
             notify_timer: slint::Timer::default(),
-            cascade_timer: slint::Timer::default(),
             _log_timer: log_timer,
         };
         app.prerelease.store(app.prefs.prerelease_updates, Ordering::Relaxed);
@@ -292,7 +290,7 @@ impl App {
                 self.update_check = Some(manual);
             } else if manual {
                 about.set_check(3);
-                about.set_note(s("설치한 Freshet에서만 확인할 수 있습니다. Setup으로 설치하면 자동으로 업데이트됩니다."));
+                about.set_note(s("모든 사용자용(MSI)으로 설치한 Freshet에서만 확인할 수 있습니다."));
             }
             return;
         };
@@ -503,7 +501,6 @@ impl App {
         let r = &self.list.rows[i];
         let p = &r.package;
         let icon = self.icons.get(i).and_then(|x| x.as_ref());
-        let hash = p.id.bytes().fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(b as usize));
         let state = match &self.run {
             Some(run) if run.current == Some(i) => 1,
             Some(run) if run.updated.contains(&i) => 2,
@@ -535,7 +532,6 @@ impl App {
             has_icon: icon.is_some(),
             dark_tile: icon.is_some_and(|(_, dark)| *dark),
             icon_letter: s(p.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()),
-            icon_color: Color::from_argb_encoded(0xFF00_0000 | COLORS[hash % COLORS.len()]),
         }
     }
 
@@ -752,11 +748,6 @@ impl App {
         }
         self.busy = false;
         self.visible.clear();
-        // A fresh list cascades in once; rows drawn later appear as they are.
-        u.set_cascade(true);
-        self.cascade_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(900), || {
-            with_app(|a| a.ui.global::<Updates>().set_cascade(false));
-        });
         self.render_list();
         if let Some(finish) = self.finish.take() {
             self.finish_queue(finish);
@@ -1049,11 +1040,76 @@ impl App {
 
     // ---- the update queue ----
 
+    fn elevated_target(&self, row: &freshet_core::list::Row) -> Target {
+        Target::new(&row.package, &Attempt::plain(self.prefs.install_ui(&row.package)))
+    }
+
+    fn review_selection(&self) -> Vec<(usize, Option<Target>)> {
+        self.list.selected().into_iter().map(|i| {
+            let row = &self.list.rows[i];
+            let target = self.prefs.runs_elevated(&row.package, row.machine_wide).then(|| self.elevated_target(row));
+            (i, target)
+        }).collect()
+    }
+
     fn review(&mut self) {
-        let selected = self.list.selected();
-        if self.busy || self.scan_failed || selected.is_empty() {
+        if self.busy || self.scan_failed || self.checking {
             return;
         }
+        let selection = self.review_selection();
+        if selection.is_empty() {
+            return;
+        }
+        let backend = self.backend.clone();
+        if self.options.preview || selection.iter().all(|(_, target)| target.is_none()) {
+            let excluded = review_rejections(&selection, |target| backend.check_elevation(target));
+            self.review_checked(selection, excluded);
+            return;
+        }
+        if let Err(error) = backend.elevation_allowed() {
+            let reason = error.to_string();
+            let excluded = review_rejections(&selection, |_| Err(reason.clone().into()));
+            self.review_checked(selection, excluded);
+            return;
+        }
+        self.checking = true;
+        self.ui.set_status_text(s("관리자 권한 업데이트의 설치 범위와 버전을 확인하고 있습니다…"));
+        std::thread::spawn(move || {
+            let excluded = review_rejections(&selection, |target| backend.check_elevation(target));
+            post(move |a| {
+                a.checking = false;
+                if !a.busy && !a.scan_failed {
+                    a.ui.set_status_text(s("준비되었습니다"));
+                    a.review_checked(selection, excluded);
+                }
+            });
+        });
+    }
+
+    fn review_checked(&mut self, selection: Vec<(usize, Option<Target>)>, excluded: Vec<(usize, String)>) {
+        if self.busy || self.scan_failed || selection != self.review_selection() {
+            return;
+        }
+        if excluded.is_empty() {
+            self.open_review(selection.into_iter().map(|(i, _)| i).collect());
+        } else {
+            let body = excluded.iter().map(|(i, error)| {
+                let row = &mut self.list.rows[*i];
+                row.selected = false;
+                format!("{} · {error}", row.package.name)
+            }).collect::<Vec<_>>().join("\n");
+            self.render_list();
+            let body = format!("다음 앱을 선택에서 제외했습니다.\n\n{body}");
+            if excluded.len() == selection.len() {
+                self.show_dialog("업데이트할 수 없는 앱", &body, "확인", "", None);
+            } else {
+                let remaining = self.review_selection();
+                self.show_dialog("업데이트할 수 없는 앱", &body, "나머지 앱 확인", "닫기", Some(Box::new(move |a| a.review_checked(remaining, Vec::new()))));
+            }
+        }
+    }
+
+    fn open_review(&mut self, selected: Vec<usize>) {
         let rows: Vec<ReviewRow> = selected
             .iter()
             .map(|&i| {
@@ -1078,7 +1134,12 @@ impl App {
         r.set_admin_note(s(if admin == 0 {
             String::new()
         } else {
-            format!("관리자 권한으로 설치할 앱 {admin}개{why}: 해당 앱 차례에 Windows 권한 확인 창이 뜹니다. ‘예’를 눌러야 설치되고, ‘아니요’를 누르면 그 앱만 취소로 기록합니다.")
+            let store = if elevated.iter().any(|row| row.package.source.eq_ignore_ascii_case("msstore")) {
+                " Microsoft Store 앱은 설치 시점의 최신 버전으로 업데이트합니다."
+            } else {
+                ""
+            };
+            format!("관리자 권한이 필요한 앱 {admin}개{why} · 시작할 때 Windows에서 한 번 승인합니다. 거부하면 해당 앱은 취소되고 일반 권한 앱은 계속 업데이트합니다.{store}")
         }));
         r.set_running_note(s("실행 중인 앱을 확인하고 있습니다…"));
         r.set_agreed(false);
@@ -1182,6 +1243,10 @@ impl App {
                 retry_of: retries.get(&p.hold_key()).cloned().unwrap_or_default(),
             };
             let (tally, error) = run_queue(&storage, backend.commands(), &packages, &attempt, &stop, &|| backend.delay(), &mut |event| match event {
+                QueueEvent::AwaitingElevation => {
+                    progress.lock().unwrap().awaiting_elevation();
+                    post(|a| a.render_progress());
+                }
                 QueueEvent::Next(k) => {
                     current.set(k);
                     *progress.lock().unwrap() = UpdateProgress::default();
@@ -1452,12 +1517,19 @@ impl App {
 
     /// Selects only this app, remembers it as needing administrator rights and opens the review.
     fn retry_as_admin(&mut self, id: &str, source: &str) {
-        if self.busy {
+        if self.busy || self.checking {
             return;
         }
         let Some(i) = self.list_row(id, source) else {
             return;
         };
+        if let Err(error) = self.backend.elevation_allowed().and_then(|()| self.elevated_target(&self.list.rows[i]).validate()) {
+            let body = format!("{} · {error}", self.list.rows[i].package.name);
+            self.list.rows[i].selected = false;
+            self.render_list();
+            self.show_dialog("관리자 권한으로 다시 시도할 수 없음", &body, "확인", "", None);
+            return;
+        }
         let p = self.list.rows[i].package.clone();
         let machine_wide = self.list.rows[i].machine_wide;
         self.set_admin(&p, machine_wide, true);

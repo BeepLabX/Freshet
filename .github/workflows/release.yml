@@ -25,7 +25,6 @@ jobs:
   selfupdate:
     if: github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/selfupdate.yml
-    secrets: inherit
   measure:
     if: github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/measure.yml
@@ -41,11 +40,13 @@ jobs:
         shell: pwsh
         run: |
           rustup toolchain install stable --profile minimal; rustup default stable
-          dotnet tool install -g vpk --version 1.2.161
+          # Build tool only (MS-RL), pinned; never shipped.
+          dotnet tool install wix --version 5.0.2 --tool-path .tools/wix-5.0.2
       - name: Version and release key
         shell: pwsh
         env:
-          FRESHET_FEED_KEY: ${{ secrets.FRESHET_FEED_KEY }}
+          # The release key reaches only a hand-started run; a push dry run signs with a throwaway key.
+          FRESHET_FEED_KEY: ${{ github.event_name == 'workflow_dispatch' && secrets.FRESHET_FEED_KEY || '' }}
           GH_TOKEN: ${{ github.token }}
         run: |
           $version = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).packages |
@@ -54,9 +55,18 @@ jobs:
           # A dry run only rehearses; the tag check matters when publishing.
           if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and (gh release view $tag 2>$null)) { throw "$tag already exists" }
           $public = (Get-Content release/update-key.pub -Raw).Trim()
-          if (-not $env:FRESHET_FEED_KEY) { throw 'FRESHET_FEED_KEY secret is missing' }
-          $derived = cargo run -q --release -p feed-sign -- public
-          if ($derived -ne $public) { throw 'FRESHET_FEED_KEY does not match release/update-key.pub' }
+          "RELEASE_PUBKEY=$public" >> $env:GITHUB_ENV
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            if (-not $env:FRESHET_FEED_KEY) { throw 'FRESHET_FEED_KEY secret is missing' }
+            $derived = cargo run -q --release -p feed-sign -- public
+            if ($derived -ne $public) { throw 'FRESHET_FEED_KEY does not match release/update-key.pub' }
+          } else {
+            $lines = cargo run -q --release -p feed-sign -- keygen
+            $public = ($lines | Where-Object { $_ -like 'public *' }).Split(' ')[1]
+            $secret = ($lines | Where-Object { $_ -like 'secret *' }).Split(' ')[1]
+            Write-Output "::add-mask::$secret"
+            "DRY_FEED_KEY=$secret" >> $env:GITHUB_ENV
+          }
           "VERSION=$version" >> $env:GITHUB_ENV
           "TAG=$tag" >> $env:GITHUB_ENV
           "FRESHET_UPDATE_PUBKEY=$public" >> $env:GITHUB_ENV
@@ -66,32 +76,29 @@ jobs:
       - name: Build
         shell: pwsh
         run: cargo build --locked --release -p freshet
-      - name: App folder
+      - name: 2.2.2 notice package
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          New-Item -ItemType Directory pub -Force | Out-Null
-          Copy-Item target/release/Freshet.exe pub/
-          Copy-Item LICENSE pub/LICENSE.txt
-          Copy-Item src/Freshet/Assets/Fonts/OFL.txt pub/Pretendard-OFL.txt
-          python -I scripts/rust-notices.py pub/THIRD-PARTY-NOTICES.txt
+          # 2.0-2.2 read only Assets; every feed keeps the 2.2.2 notice build for them.
+          gh release download v2.2.2 -p 'BeepLabX.Freshet-2.2.2-full.nupkg' -p 'releases.win.json' -p 'releases.win.json.sig' -D legacy
+          if ($LASTEXITCODE) { throw 'could not fetch the 2.2.2 notice release' }
+          cargo run -q --release -p feed-sign -- verify legacy/releases.win.json $env:RELEASE_PUBKEY
+          if ($LASTEXITCODE) { throw 'the 2.2.2 feed is not signed with the release key' }
       - name: Package
         shell: pwsh
         run: |
-          vpk pack --packId BeepLabX.Freshet --packTitle Freshet --packAuthors BeepLabX `
-            --packVersion $env:VERSION --packDir pub --mainExe Freshet.exe --runtime win-x64 `
-            --icon src/Freshet/Assets/Freshet.ico --outputDir releases
-          if ($LASTEXITCODE) { throw 'vpk pack failed' }
-          # Publish only what installing and updating use. The app reads releases.win.json
-          # (and its .sig) and downloads the full package; RELEASES and assets.win.json are
-          # for older Velopack clients, and a portable copy would never update itself.
-          $keep = 'BeepLabX.Freshet-win-Setup.exe', "BeepLabX.Freshet-$env:VERSION-full.nupkg", 'releases.win.json'
-          Get-ChildItem releases | Where-Object Name -notin $keep | Remove-Item
+          ./scripts/package.ps1 -Exe target/release/Freshet.exe -OutDir releases -Wix .tools/wix-5.0.2/wix.exe -LegacyFeed legacy/releases.win.json
+          # Publish only what installing and updating use: the MSI, the 2.2.2 package
+          # older installs update to, and the feed (signed next).
+          $keep = "Freshet-$env:VERSION-win-x64.msi", 'BeepLabX.Freshet-2.2.2-full.nupkg', 'releases.win.json'
           $have = @(Get-ChildItem releases).Name
           if (Compare-Object $keep $have) { throw "unexpected release files: $($have -join ', ')" }
       - name: Sign the update list
         shell: pwsh
         env:
-          FRESHET_FEED_KEY: ${{ secrets.FRESHET_FEED_KEY }}
+          FRESHET_FEED_KEY: ${{ github.event_name == 'workflow_dispatch' && secrets.FRESHET_FEED_KEY || env.DRY_FEED_KEY }}
         run: |
           cargo run -q --release -p feed-sign -- sign releases/releases.win.json
           if ($LASTEXITCODE) { throw 'signing failed' }
@@ -109,7 +116,7 @@ jobs:
           # Hashes go in the release text rather than in a file of their own.
           sums=$(cd releases && sha256sum -- *)
           echo "$sums"
-          notes=$(printf 'Freshet %s. Install with BeepLabX.Freshet-win-Setup.exe; later versions update inside the app.\n\nSHA-256:\n```\n%s\n```\n' "$VERSION" "$sums")
+          notes=$(printf 'Freshet %s. Install with Freshet-%s-win-x64.msi (all users, administrator approval). Later versions update inside the app. 2.0-2.2 (per-user) are not updated to it: install this MSI; its first start removes the per-user copy.\n\nSHA-256:\n```\n%s\n```\n' "$VERSION" "$VERSION" "$sums")
           files=(releases/*)
           printf '%s\n' "${files[@]}"
           gh release create "$TAG" --target "$GITHUB_SHA" --title "Freshet $VERSION" --notes "$notes" "$flag" "${files[@]}"

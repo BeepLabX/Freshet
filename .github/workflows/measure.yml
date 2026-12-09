@@ -28,7 +28,7 @@ jobs:
         run: ./scripts/verify.ps1 -UseBuildHost
       - name: Package
         shell: pwsh
-        run: ./scripts/package.ps1
+        run: ./scripts/package-1x.ps1
       - name: Measure
         shell: pwsh
         run: |

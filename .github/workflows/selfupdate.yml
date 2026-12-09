@@ -5,10 +5,18 @@ on:
     branches: ['claude/**']
     paths:
       - 'src/freshet-app/src/selfupdate.rs'
+      - 'src/freshet-app/src/selfupdate/**'
+      - 'src/freshet-core/src/feed/**'
+      - 'release/Freshet.wxs'
+      - 'scripts/package.ps1'
+      - 'scripts/inspect-msi.ps1'
       - 'src/freshet-app/src/main.rs'
       - 'src/freshet-core/src/feed.rs'
       - 'src/freshet-core/src/storage.rs'
       - 'src/freshet-core/src/process.rs'
+      - 'src/freshet-app/src/backend.rs'
+      - 'src/freshet-app/src/backend/**'
+      - 'src/freshet-app/build.rs'
       - 'tools/feed-sign/**'
       - 'scripts/selfupdate-e2e.ps1'
       - '.github/workflows/selfupdate.yml'
@@ -19,7 +27,7 @@ permissions:
   contents: read
 jobs:
   e2e:
-    # Disposable VM: the test installs and updates Freshet for the runner's user.
+    # Disposable VM: the test installs, updates and removes Freshet machine-wide.
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
@@ -37,16 +45,8 @@ jobs:
         shell: pwsh
         run: |
           rustup toolchain install stable --profile minimal; rustup default stable
-          dotnet tool install -g vpk --version 1.2.161
-      - name: Release key's public half (once the secret is set)
-        shell: pwsh
-        env:
-          FRESHET_FEED_KEY: ${{ secrets.FRESHET_FEED_KEY }}
-        run: |
-          if (-not $env:FRESHET_FEED_KEY) { Write-Output 'FRESHET_FEED_KEY is not set'; exit 0 }
-          $public = cargo run -q --release -p feed-sign -- public
-          if ($LASTEXITCODE) { throw 'FRESHET_FEED_KEY is not a valid key' }
-          Write-Output "::notice title=release public key::$public"
+          # Build tool only (MS-RL), pinned; never shipped.
+          dotnet tool install wix --version 5.0.2 --tool-path .tools/wix-5.0.2
       - name: Throwaway keys (never the release key)
         shell: pwsh
         run: |
@@ -63,7 +63,7 @@ jobs:
         run: |
           $env:FRESHET_UPDATE_PUBKEY = $env:TEST_PUBLIC
           cargo build --profile ci -p freshet --features verify
-      - name: Install, refuse bad feeds, update
+      - name: Install MSI, refuse bad feeds, update, remove a 2.2.x per-user copy
         shell: pwsh
         run: |
           $env:FRESHET_UPDATE_PUBKEY = $env:TEST_PUBLIC
