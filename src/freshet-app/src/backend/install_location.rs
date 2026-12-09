@@ -105,6 +105,12 @@ struct LocationCheck<'a> {
     nodes: &'a [NodeState],
 }
 
+/// The volume root itself can be neither deleted nor renamed, and its attributes
+/// do not redirect anything below it. Only rights that reach Program Files count
+/// there: renaming a child, or rewriting the root's own permissions or owner.
+/// Machines whose C:\ grants users Modify (not the Windows default) still pass.
+const VOLUME_ROOT_MUTATION: u32 = FILE_DELETE_CHILD.0 | WRITE_DAC.0 | WRITE_OWNER.0;
+
 fn mutation_mask(directory: bool, in_program_files: bool) -> u32 {
     let mut mask = DELETE.0 | WRITE_DAC.0 | WRITE_OWNER.0 | FILE_WRITE_ATTRIBUTES.0 | FILE_WRITE_EA.0;
     if directory {
@@ -140,37 +146,51 @@ fn protected_access(owner: &str, acl: &[Permission], effective: u32, mutation: u
 }
 
 /// Pure gate decision over an already-inspected path and ancestor chain.
-fn evaluate_location(input: &LocationCheck<'_>) -> bool {
+/// `Err(Some(depth))`: the location is right, but users can change that component.
+fn evaluate_location(input: &LocationCheck<'_>) -> Result<(), Option<usize>> {
     if !input.fixed_drive {
-        return false;
+        return Err(None);
     }
     let Some((_, root_depth, _)) = program_files_root(input.exe, input.roots) else {
-        return false;
+        return Err(None);
     };
     let expected_nodes = input.exe.ancestors().count();
     if input.nodes.len() != expected_nodes || expected_nodes <= root_depth + 1 {
-        return false;
+        return Err(None);
     }
     let Some((known_attributes, known_id)) = input.known_root else {
-        return false;
+        return Err(None);
     };
     if !node_matches(known_attributes, true) {
-        return false;
+        return Err(None);
     }
     for (depth, node) in input.nodes.iter().enumerate() {
         let dir = depth + 1 != input.nodes.len();
         if !node_matches(node.attributes, dir) {
-            return false;
+            return Err(None);
         }
         if depth == root_depth && node.file_id != known_id {
-            return false;
+            return Err(None);
         }
-        if !protected_access(&node.owner, &node.acl, node.effective, mutation_mask(dir, depth >= root_depth)) {
-            return false;
+        let mutation = if depth == 0 { VOLUME_ROOT_MUTATION } else { mutation_mask(dir, depth >= root_depth) };
+        if !protected_access(&node.owner, &node.acl, node.effective, mutation) {
+            return Err(Some(depth));
         }
     }
-    true
+    Ok(())
 }
+
+/// Installed in Program Files, but a folder on the way lets users change it.
+#[derive(Debug)]
+pub(super) struct UnsafePath(PathBuf);
+
+impl std::fmt::Display for UnsafePath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Freshet은 모든 사용자용으로 설치되어 있지만, {} 폴더의 권한이 Windows 기본값과 달라 일반 사용자도 이 경로를 바꿀 수 있습니다. 그래서 관리자 권한 업데이트를 막았습니다. 이 폴더의 권한을 기본값으로 되돌린 뒤 Freshet을 다시 시작하세요.", self.0.display())
+    }
+}
+
+impl std::error::Error for UnsafePath {}
 
 fn identification_token(source: &OwnedHandle) -> Result<OwnedHandle, BoxError> {
     let mut duplicate = HANDLE::default();
@@ -292,7 +312,7 @@ impl ProtectedExe {
         let roots: Vec<_> = [FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX64, FOLDERID_ProgramFilesX86]
             .iter().filter_map(|id| known_folder(id).ok()).map(PathBuf::from).collect();
         std::env::current_exe().map_err(BoxError::from).and_then(|exe| Self::open(exe, &roots))
-            .map_err(|_| ELEVATION_INSTALL_REQUIRED.into())
+            .map_err(|e| if e.is::<UnsafePath>() { e } else { ELEVATION_INSTALL_REQUIRED.into() })
     }
 
     fn open(exe: PathBuf, roots: &[PathBuf]) -> Result<Self, BoxError> {
@@ -329,8 +349,10 @@ impl ProtectedExe {
             known_root: Some((known.dwFileAttributes, file_id(&known))),
             nodes: &nodes,
         };
-        if !evaluate_location(&check) {
-            return Err(ELEVATION_INSTALL_REQUIRED.into());
+        match evaluate_location(&check) {
+            Ok(()) => {}
+            Err(Some(depth)) => return Err(UnsafePath(chain[depth].to_path_buf()).into()),
+            Err(None) => return Err(ELEVATION_INSTALL_REQUIRED.into()),
         }
         Ok(Self { exe, _guards: guards })
     }
@@ -413,7 +435,7 @@ mod tests {
                 known_root: Some((FILE_ATTRIBUTE_DIRECTORY.0, (1, 0, 2))),
                 nodes: &nodes,
             };
-            assert!(evaluate_location(&check), "{exe}");
+            assert!(evaluate_location(&check).is_ok(), "{exe}");
         }
         let non_fixed = LocationCheck {
             exe: Path::new(r"C:\Program Files\Freshet\Freshet.exe"),
@@ -422,7 +444,7 @@ mod tests {
             known_root: Some((FILE_ATTRIBUTE_DIRECTORY.0, (1, 0, 2))),
             nodes: &nodes,
         };
-        assert!(!evaluate_location(&non_fixed));
+        assert!(evaluate_location(&non_fixed).is_err());
         let wrong_root_id = LocationCheck {
             exe: Path::new(r"C:\Program Files\Freshet\Freshet.exe"),
             roots: &roots,
@@ -430,7 +452,7 @@ mod tests {
             known_root: Some((FILE_ATTRIBUTE_DIRECTORY.0, (1, 0, 999))),
             nodes: &nodes,
         };
-        assert!(!evaluate_location(&wrong_root_id));
+        assert!(evaluate_location(&wrong_root_id).is_err());
     }
 
     #[test]
@@ -456,7 +478,7 @@ mod tests {
             known_root: Some((FILE_ATTRIBUTE_DIRECTORY.0, (1, 0, 2))),
             nodes: &nodes,
         };
-        assert!(!evaluate_location(&check));
+        assert!(evaluate_location(&check).is_err());
     }
 
     #[test]
@@ -468,23 +490,58 @@ mod tests {
             let mut nodes = protected_chain();
             nodes[2].acl.push(ace(USERS, true, right));
             let check = LocationCheck { exe, roots: &roots, fixed_drive: true, known_root: Some((FILE_ATTRIBUTE_DIRECTORY.0, (1, 0, 2))), nodes: &nodes };
-            assert!(!evaluate_location(&check), "subfolder ACE right 0x{right:x}");
+            assert!(evaluate_location(&check).is_err(), "subfolder ACE right 0x{right:x}");
 
             let mut effective_nodes = protected_chain();
             effective_nodes[2].effective |= right;
             let check = LocationCheck { exe, roots: &roots, fixed_drive: true, known_root: Some((FILE_ATTRIBUTE_DIRECTORY.0, (1, 0, 2))), nodes: &effective_nodes };
-            assert!(!evaluate_location(&check), "subfolder effective right 0x{right:x}");
+            assert!(evaluate_location(&check).is_err(), "subfolder effective right 0x{right:x}");
         }
 
         let mut user_owned_subfolder = protected_chain();
         user_owned_subfolder[2].owner = OTHER_USER.into();
         let check = LocationCheck { exe, roots: &roots, fixed_drive: true, known_root: Some((FILE_ATTRIBUTE_DIRECTORY.0, (1, 0, 2))), nodes: &user_owned_subfolder };
-        assert!(!evaluate_location(&check));
+        assert!(evaluate_location(&check).is_err());
 
         let mut writable_exe = protected_chain();
         writable_exe[3].effective |= DELETE.0;
         let check = LocationCheck { exe, roots: &roots, fixed_drive: true, known_root: Some((FILE_ATTRIBUTE_DIRECTORY.0, (1, 0, 2))), nodes: &writable_exe };
-        assert!(!evaluate_location(&check));
+        assert!(evaluate_location(&check).is_err());
+    }
+
+    #[test]
+    fn volume_root_counts_only_rights_that_reach_program_files() {
+        let roots = [PathBuf::from(r"C:\Program Files")];
+        let exe = Path::new(r"C:\Program Files\Freshet\Freshet.exe");
+        let check = |nodes: &[NodeState]| evaluate_location(&LocationCheck { exe, roots: &roots, fixed_drive: true, known_root: Some((FILE_ATTRIBUTE_DIRECTORY.0, (1, 0, 2))), nodes });
+
+        // Seen on a real machine: C:\ granting Authenticated Users Modify instead of
+        // the default "create folders". It cannot rename or re-permission Program Files.
+        let modify = 0x1301bf;
+        let mut nodes = protected_chain();
+        nodes[0].acl.push(ace(AUTHENTICATED_USERS, true, modify));
+        nodes[0].effective |= modify;
+        assert_eq!(check(&nodes), Ok(()));
+
+        // The same machine also had full control for a deleted account: still refused,
+        // and the volume root is named as the reason.
+        for right in [FILE_DELETE_CHILD.0, WRITE_DAC.0, WRITE_OWNER.0] {
+            let mut nodes = protected_chain();
+            nodes[0].acl.push(ace(OTHER_USER, true, right));
+            assert_eq!(check(&nodes), Err(Some(0)), "volume root ACE right 0x{right:x}");
+            let mut nodes = protected_chain();
+            nodes[0].effective |= right;
+            assert_eq!(check(&nodes), Err(Some(0)), "volume root effective right 0x{right:x}");
+        }
+        let mut nodes = protected_chain();
+        nodes[0].owner = OTHER_USER.into();
+        assert_eq!(check(&nodes), Err(Some(0)));
+
+        // Below the root nothing changed, and the failing folder is reported.
+        let mut nodes = protected_chain();
+        nodes[2].acl.push(ace(USERS, true, DELETE.0));
+        assert_eq!(check(&nodes), Err(Some(2)));
+        assert!(UnsafePath(PathBuf::from(r"C:\")).to_string().contains(r"C:\ 폴더의 권한"));
     }
 
     #[test]
@@ -496,7 +553,7 @@ mod tests {
             let mut nodes = protected_chain();
             nodes[index].attributes |= FILE_ATTRIBUTE_REPARSE_POINT.0;
             let check = LocationCheck { exe, roots: &roots, fixed_drive: true, known_root: Some((FILE_ATTRIBUTE_DIRECTORY.0, (1, 0, 2))), nodes: &nodes };
-            assert!(!evaluate_location(&check), "reparse at depth {index}");
+            assert!(evaluate_location(&check).is_err(), "reparse at depth {index}");
         }
         let nodes = protected_chain();
         let reparse_known_root = LocationCheck {
@@ -506,7 +563,7 @@ mod tests {
             known_root: Some((FILE_ATTRIBUTE_DIRECTORY.0 | FILE_ATTRIBUTE_REPARSE_POINT.0, (1, 0, 2))),
             nodes: &nodes,
         };
-        assert!(!evaluate_location(&reparse_known_root));
+        assert!(evaluate_location(&reparse_known_root).is_err());
     }
 
     #[test]
