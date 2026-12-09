@@ -1,13 +1,12 @@
 //! Everything the window asks of the outside world, behind one trait so the
 //! preview build and CI can run the real UI without running winget.
 
-use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use freshet_core::engine::Commands;
 use freshet_core::metadata::{Cancelled, DownloadMetadata, SizeEstimate};
-use freshet_core::model::{InstallUi, Package};
+use freshet_core::model::Package;
 use freshet_core::process::Winget;
 use freshet_core::winget::{CommandResult, Scan};
 
@@ -56,9 +55,6 @@ struct Installed(Winget);
 impl Commands for Installed {
     fn run(&self, args: &[String], progress: &mut dyn FnMut(&str), timeout: Duration, cancel: &AtomicBool) -> Result<CommandResult, BoxError> {
         self.0.run(args, progress, timeout, cancel)
-    }
-    fn run_elevated(&self, p: &Package, ui: InstallUi, all_users: bool, log: &Path, progress: &mut dyn FnMut(&str), timeout: Duration) -> Result<CommandResult, BoxError> {
-        self.0.run_elevated(p, ui, all_users, log, progress, timeout)
     }
     fn installed_version(&self, p: &Package) -> Result<String, BoxError> {
         self.0.installed_version(p)

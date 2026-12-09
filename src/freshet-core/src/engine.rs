@@ -2,7 +2,6 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
@@ -21,41 +20,12 @@ pub trait Commands {
         let _ = p;
         None
     }
-    /// Updates `p` with administrator rights after Windows asks the user.
-    /// The installer's output goes to `log`; `progress` gets it as it arrives.
-    /// A declined prompt is `ElevationCancelled`.
-    /// `all_users` adds `ALLUSERS=1` (see `winget::upgrade_arguments_for`).
-    fn run_elevated(
-        &self,
-        p: &Package,
-        ui: InstallUi,
-        all_users: bool,
-        log: &Path,
-        progress: &mut dyn FnMut(&str),
-        timeout: Duration,
-    ) -> Result<CommandResult, Box<dyn std::error::Error + Send + Sync>> {
-        let _ = (p, ui, all_users, log, progress, timeout);
-        Err("이 환경에서는 관리자 권한으로 실행할 수 없습니다.".into())
-    }
 }
-
-/// The user said no to Windows' administrator prompt. Nothing ran.
-#[derive(Debug)]
-pub struct ElevationCancelled;
-
-impl std::fmt::Display for ElevationCancelled {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Windows 권한 확인 창에서 취소해 설치하지 않았습니다.")
-    }
-}
-impl std::error::Error for ElevationCancelled {}
 
 /// How one package is to be updated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attempt {
     pub ui: InstallUi,
-    /// Run winget with administrator rights, for this package only.
-    pub elevated: bool,
     /// The record ID of the attempt this retries, if any.
     pub retry_of: String,
     /// Installed for all users: an MSI is then told so with `ALLUSERS=1`.
@@ -64,7 +34,7 @@ pub struct Attempt {
 
 impl Attempt {
     pub fn plain(ui: InstallUi) -> Self {
-        Self { ui, elevated: false, retry_of: String::new(), machine_wide: false }
+        Self { ui, retry_of: String::new(), machine_wide: false }
     }
 }
 
@@ -111,13 +81,11 @@ fn is_reboot(code: i32) -> bool {
 /// An update is never cancelled once its installer runs; only the timeout ends it.
 pub fn execute(storage: &Storage, commands: &dyn Commands, p: &Package, attempt: &Attempt, hooks: Hooks) -> io::Result<HistoryEntry> {
     let mut entry = HistoryEntry::for_package(p);
-    entry.elevated = attempt.elevated;
     entry.retry_of = attempt.retry_of.clone();
     entry.log_file = storage.log_path(&entry.record_id).to_string_lossy().into_owned();
     // If durable history cannot be written, never start an installer.
     storage.save_entry(&entry)?;
-    let how = if attempt.elevated { "관리자 권한으로 실행\n" } else { "" };
-    fs::write(&entry.log_file, format!("Freshet · {}\n{} [{}] {} -> {}\n{how}\n", crate::model::dotnet_time::format(&entry.started), p.id, p.source, p.installed, p.available))?;
+    fs::write(&entry.log_file, format!("Freshet · {}\n{} [{}] {} -> {}\n\n", crate::model::dotnet_time::format(&entry.started), p.id, p.source, p.installed, p.available))?;
     (hooks.started)(&entry);
 
     let log = entry.log_file.clone();
@@ -129,15 +97,10 @@ pub fn execute(storage: &Storage, commands: &dyn Commands, p: &Package, attempt:
         let args = upgrade_arguments_for(p, attempt.ui, all_users)?;
         // Fixed 60-minute ceiling, as in 1.x.
         let timeout = Duration::from_secs(60 * 60);
-        let result = if attempt.elevated {
-            // The elevated helper writes the output to the log itself.
-            commands.run_elevated(p, attempt.ui, all_users, Path::new(&log), &mut |text| (hooks.progress)(text), timeout)?
-        } else {
-            commands.run(&args, &mut |text| {
-                let _ = append(&log, text);
-                (hooks.progress)(text);
-            }, timeout, &AtomicBool::new(false))?
-        };
+        let result = commands.run(&args, &mut |text| {
+            let _ = append(&log, text);
+            (hooks.progress)(text);
+        }, timeout, &AtomicBool::new(false))?;
         entry.exit_code = Some(result.exit_code);
         append(&log, &format!("\n[winget 종료 코드] {}\n", hex(result.exit_code)))?;
         if result.exit_code == 0 || is_reboot(result.exit_code) {
@@ -184,7 +147,7 @@ pub fn execute(storage: &Storage, commands: &dyn Commands, p: &Package, attempt:
         Ok(())
     };
     if let Err(e) = run() {
-        entry.outcome = if e.is::<ElevationCancelled>() { "cancelled" } else { "failed" }.into();
+        entry.outcome = "failed".into();
         entry.detail = e.to_string();
         if entry.detail == crate::process::TIMED_OUT {
             // An installer started with its own elevation isn't in winget's process tree, so it can outlive the timeout.

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use freshet_core::engine::Commands;
 use freshet_core::metadata::{Cancelled, SizeEstimate};
-use freshet_core::model::{HiddenPackage, HistoryEntry, InstallChoice, InstallUi, Package, Preferences, SkippedVersion, now};
+use freshet_core::model::{HiddenPackage, HistoryEntry, InstallChoice, Package, Preferences, SkippedVersion, now};
 use freshet_core::storage::Storage;
 use freshet_core::winget::{CommandResult, Scan};
 
@@ -159,19 +159,6 @@ impl Commands for Preview {
         progress("Successfully installed\n");
         self.installed.lock().unwrap().insert(id);
         Ok(CommandResult { exit_code: 0, output: "Successfully installed".into(), error: String::new() })
-    }
-
-    /// No prompt and nothing elevated: the same simulated install, written to the log as the helper would.
-    fn run_elevated(&self, p: &Package, ui: InstallUi, all_users: bool, log: &std::path::Path, progress: &mut dyn FnMut(&str), timeout: Duration) -> Result<CommandResult, BoxError> {
-        let args = freshet_core::winget::upgrade_arguments_for(p, ui, all_users)?;
-        let mut file = std::fs::OpenOptions::new().append(true).open(log)?;
-        let mut both = |t: &str| {
-            use std::io::Write;
-            let _ = file.write_all(t.as_bytes());
-            progress(t);
-        };
-        both("미리보기: 관리자 권한 확인 창을 띄우지 않습니다.\n");
-        self.run(&args, &mut both, timeout, &AtomicBool::new(false))
     }
 
     fn installed_version(&self, p: &Package) -> Result<String, BoxError> {

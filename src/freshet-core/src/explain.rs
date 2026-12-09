@@ -15,9 +15,9 @@ const CHECK_NETWORK: &str = "인터넷 연결을 확인한 뒤 다시 시도하�
 const REFRESH: &str = "새로고침해서 지금 설치된 버전을 확인하세요.";
 const BY_HAND: &str = "앱 제작사의 안내에 따라 직접 업데이트하세요.";
 const READ_LOG: &str = "원본 로그에서 설치 프로그램이 남긴 내용을 확인한 뒤 다시 시도하세요.";
-const AS_ADMIN: &str = "다음에 이 앱을 업데이트하면 관리자 권한으로 설치합니다. 이력 상세의 ‘관리자 권한으로 다시 시도’로 바로 다시 할 수도 있습니다.";
+const AS_ADMIN: &str = "관리자 권한 설치는 Freshet 2.3(모든 사용자용 설치)에서 지원합니다. Freshet 2.3을 설치하거나 앱을 직접 업데이트하세요.";
 
-const ADMIN_OR_LOG: &str = "모든 사용자용으로 설치된 앱은 관리자 권한이 있어야 바꿀 수 있습니다. 이력 상세의 ‘관리자 권한으로 다시 시도’로 다시 해 보세요. 그래도 실패하면 원본 로그를 확인하세요.";
+const ADMIN_OR_LOG: &str = "모든 사용자용으로 설치된 앱은 관리자 권한이 있어야 바꿀 수 있습니다. 관리자 권한 설치는 Freshet 2.3(모든 사용자용 설치)에서 지원합니다. 그래도 실패하면 원본 로그를 확인하세요.";
 /// The same failures when the attempt already had administrator rights.
 pub const ELEVATED_STILL_FAILED: &str = "관리자 권한으로도 실패했습니다. 앱을 완전히 닫고 PC를 다시 시작한 뒤 다시 시도하세요. 계속되면 원본 로그에서 설치 프로그램이 남긴 내용을 확인하세요.";
 
@@ -67,7 +67,7 @@ pub fn exit_code(code: i32) -> Option<Reason> {
         0x8A150010 => ("맞는 설치 파일 없음", "이 PC에 맞는 설치 파일이 아직 없습니다. 나중에 다시 확인하세요."),
         0x8A150068 => ("버전 고정됨", "winget에서 이 앱의 버전 고정(pin)을 풀어야 업데이트됩니다."),
         REQUIRES_ADMIN | PACKAGE_REQUIRES_ADMIN => ("관리자 권한 필요", AS_ADMIN),
-        0x80070005 => ("접근 거부", "관리자 권한으로 다시 시도하거나, 백신 프로그램이 설치를 막았는지 확인하세요."),
+        0x80070005 => ("접근 거부", "백신 프로그램이 설치를 막았거나 관리자 권한이 필요할 수 있습니다. 관리자 권한 설치는 Freshet 2.3(모든 사용자용 설치)에서 지원합니다."),
         0x80073D02 => ("앱이 실행 중", CLOSE_APP),
         0x80073CF3 => ("필요한 구성 요소 없음", READ_LOG),
         0x80073CFB => ("같은 버전이 이미 있음", REFRESH),

@@ -28,8 +28,6 @@ export struct UpdateRow {
     aside: bool,
     // 0 follows the setting, 1 hidden installer, 2 installer window shown.
     install-mode: int,
-    // Installs with administrator rights.
-    admin: bool,
     can-select: bool,
     icon: image,
     has-icon: bool,
@@ -62,7 +60,6 @@ export struct ReviewRow {
     size-text: string,
     mode-text: string,
     running: bool,
-    admin: bool,
 }
 
 global Status {
@@ -101,17 +98,23 @@ component AppIcon inherits Rectangle {
 
 component MenuItem inherits Rectangle {
     in property <string> text;
+    in property <bool> enabled: true;
+    in property <string> description;
     callback clicked;
     height: 34px;
     border-radius: 7px;
-    background: touch.has-hover || focus.has-focus ? Theme.hover : transparent;
+    opacity: enabled ? 1 : 0.5;
+    background: enabled && (touch.has-hover || focus.has-focus) ? Theme.hover : transparent;
     accessible-role: button;
     accessible-label: text;
-    accessible-action-default => { clicked(); }
+    accessible-description: description;
+    accessible-enabled: enabled;
+    accessible-action-default => { if (enabled) { clicked(); } }
     forward-focus: focus;
     Text { x: 12px; text: root.text; color: Theme.text; vertical-alignment: center; accessible-role: none; }
-    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: root.enabled ? pointer : default; clicked => { root.clicked(); } }
     focus := FocusScope {
+        enabled: root.enabled;
         focus-on-click: false;
         key-pressed(e) => {
             if (e.text == " " || e.text == "\n") { root.clicked(); return accept; }
@@ -152,7 +155,7 @@ component PackageRow inherits Rectangle {
     hover := TouchArea { }
 
     menu := PopupWindow {
-        x: parent.width - 232px; y: parent.height - 4px; width: 220px;
+        x: parent.width - 260px; y: parent.height - 4px; width: 248px;
         Rectangle {
             background: Theme.surface; border-radius: 10px; border-width: 1px; border-color: Theme.border;
             drop-shadow-blur: 18px; drop-shadow-offset-y: 6px; drop-shadow-color: Theme.shadow.with-alpha(Theme.high-contrast ? 0 : 0.25);
@@ -168,7 +171,18 @@ component PackageRow inherits Rectangle {
                 MenuItem { text: (pkg.install-mode == 1 ? "● " : "○ ") + "이 앱은 숨김"; clicked => { menu.close(); root.action(5); } }
                 MenuItem { text: (pkg.install-mode == 2 ? "● " : "○ ") + "이 앱은 표시"; clicked => { menu.close(); root.action(6); } }
                 Rectangle { height: 1px; background: Theme.divider; }
-                MenuItem { text: (pkg.admin ? "☑ " : "☐ ") + "관리자 권한으로 설치"; clicked => { menu.close(); root.action(7); } }
+                MenuItem {
+                    text: "관리자 권한으로 설치";
+                    enabled: false;
+                    description: "관리자 권한 설치는 Freshet 2.3(모든 사용자용 설치)에서 지원합니다.";
+                }
+                HorizontalLayout {
+                    padding-left: 12px; padding-right: 12px; padding-bottom: 6px;
+                    Text {
+                        text: "관리자 권한 설치는 Freshet 2.3(모든 사용자용 설치)에서 지원합니다.";
+                        font-size: 11px; color: Theme.subtle; wrap: word-wrap;
+                    }
+                }
             }
         }
     }
@@ -293,6 +307,7 @@ export global Updates {
     callback dismiss-run();
     callback open-installer();
     callback open-winget-help();
+    callback open-releases();
 }
 
 // The running queue, then its result.
@@ -367,6 +382,38 @@ component UpdatesPage inherits VerticalLayout {
             }
         }
         Text { text: Updates.last-scan + "  ·  완료 기록 " + Updates.completed-count + "개"; font-size: 13px; color: Theme.muted; vertical-alignment: center; }
+    }
+
+    VerticalLayout {
+        padding-top: 12px; vertical-stretch: 0;
+        Rectangle {
+            background: Theme.accent-soft; border-radius: 12px; border-width: 1px; border-color: Theme.accent-border;
+            accessible-role: groupbox; accessible-label: "Freshet 2.3 안내";
+            HorizontalLayout {
+                padding-left: 16px; padding-right: 16px; padding-top: 13px; padding-bottom: 13px; spacing: 14px;
+                VerticalLayout {
+                    alignment: start; padding-top: 2px;
+                    Glyph { text: "\u{E946}"; font-size: 16px; color: Theme.accent-text; }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1; alignment: center; spacing: 3px;
+                    Text { text: "Freshet 2.3 안내"; font-size: 13px; font-weight: 700; color: Theme.accent-text; }
+                    Text {
+                        text: "Freshet 2.3부터 모든 사용자용 설치로 바뀌었습니다. 다운로드 페이지에서 새 설치 파일을 받아 설치하세요. 2.3을 처음 실행하면 이 버전은 자동으로 제거되며 설정과 이력은 그대로 남습니다.";
+                        font-size: 12px; color: Theme.text; wrap: word-wrap;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        primary: true;
+                        glyph: "\u{E8A7}";
+                        text: "다운로드 페이지 열기";
+                        clicked => { Updates.open-releases(); }
+                    }
+                }
+            }
+        }
     }
 
     if Updates.winget-missing: VerticalLayout {
@@ -843,12 +890,12 @@ export global Dialog {
     in property <bool> open;
     in property <string> title;
     in property <string> body;
+    in property <string> note;
     in property <string> primary: "확인";
     in property <string> secondary;
-    // A third action, left of the others; empty for none.
-    in property <string> extra;
+    // Shown disabled, left of the others; empty for none.
+    in property <string> disabled-action;
     callback done(bool);
-    callback extra-clicked();
 }
 
 export global Review {
@@ -857,7 +904,6 @@ export global Review {
     in property <[ReviewRow]> rows;
     in property <string> summary;
     in property <string> running-note;
-    in property <string> admin-note;
     in-out property <bool> agreed;
     callback done(bool);
 }
@@ -894,9 +940,10 @@ component DialogBox inherits Sheet {
             vertical-stretch: 1; min-height: 40px; preferred-height: body.preferred-height;
             body := Text { width: parent.visible-width; text: Dialog.body; color: Theme.text; wrap: word-wrap; }
         }
+        if Dialog.note != "": Text { text: Dialog.note; font-size: 12px; color: Theme.muted; wrap: word-wrap; }
         HorizontalLayout {
             alignment: end; spacing: 8px;
-            if Dialog.extra != "": Button { text: Dialog.extra; clicked => { Dialog.extra-clicked(); } }
+            if Dialog.disabled-action != "": Button { text: Dialog.disabled-action; enabled: false; }
             if Dialog.secondary != "": Button { text: Dialog.secondary; clicked => { Dialog.done(false); } }
             Button { primary: true; text: Dialog.primary; clicked => { Dialog.done(true); } }
         }
@@ -913,21 +960,19 @@ component ReviewBox inherits Sheet {
             ListView {
                 for r in Review.rows: VerticalLayout {
                     padding-left: 14px; padding-right: 14px; padding-top: 12px; spacing: 3px;
-                    accessible-role: list-item; accessible-label: r.name + ", " + r.change + ", " + r.size-text + (r.running ? ", 실행 중" : "") + (r.mode-text != "" ? ", " + r.mode-text : "") + (r.admin ? ", 관리자 권한으로 설치" : "");
+                    accessible-role: list-item; accessible-label: r.name + ", " + r.change + ", " + r.size-text + (r.running ? ", 실행 중" : "") + (r.mode-text != "" ? ", " + r.mode-text : "");
                     Text { text: r.name; font-weight: 700; color: Theme.text; wrap: word-wrap; }
                     Text { text: r.change; color: Theme.muted; wrap: word-wrap; }
                     Text { text: r.detail; color: Theme.muted; wrap: word-wrap; }
                     Text { text: r.size-text; color: Theme.accent-text; }
                     if r.running: Text { text: "실행 중 · 업데이트하면 종료될 수 있습니다"; color: Theme.warning; font-size: 12px; wrap: word-wrap; }
                     if r.mode-text != "": Text { text: r.mode-text; color: Theme.muted; font-size: 12px; }
-                    if r.admin: Text { text: "관리자 권한으로 설치 · 시작할 때 Windows 권한 확인 창이 뜹니다"; color: Theme.warning; font-size: 12px; wrap: word-wrap; }
                 }
             }
         }
         Text { text: Review.summary; font-weight: 700; color: Theme.accent-text; wrap: word-wrap; }
         Text { text: "설치 파일의 예상 용량입니다. 추가 다운로드·의존 패키지는 별도이며 실제 전송량은 달라질 수 있습니다."; font-size: 12px; color: Theme.muted; wrap: word-wrap; }
         Text { text: Review.running-note; color: Theme.text; wrap: word-wrap; }
-        if Review.admin-note != "": Text { text: Review.admin-note; color: Theme.text; wrap: word-wrap; }
         CheckRow { text: "선택한 패키지와 winget 원본의 사용 조건에 동의합니다."; checked: Review.agreed; toggled => { Review.agreed = !Review.agreed; } }
         HorizontalLayout {
             alignment: end; spacing: 8px;
