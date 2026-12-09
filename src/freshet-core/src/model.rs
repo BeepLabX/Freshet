@@ -508,11 +508,10 @@ impl Preferences {
         self.plain_packages.iter().any(|k| same_name(k, &key))
     }
 
-    /// Whether `p` is updated with administrator rights: when remembered as
-    /// needing them, or when it is installed for all users (`machine_wide`)
-    /// and the user hasn't turned that off.
-    pub fn runs_elevated(&self, p: &Package, machine_wide: bool) -> bool {
-        self.needs_admin(p) || (machine_wide && !self.prefers_plain(p))
+    /// In 2.2.2, per-user builds never elevate; saved `admin_packages` and
+    /// `plain_packages` are preserved on disk for 1.x / 2.3 compatibility only.
+    pub fn runs_elevated(&self, _p: &Package, _machine_wide: bool) -> bool {
+        false
     }
 
     /// Turns administrator rights on or off for `p`, so that `runs_elevated`

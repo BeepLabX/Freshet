@@ -18,12 +18,6 @@ pub struct Look {
     pub reduce_motion: bool,
 }
 
-/// The window's native handle as a number, for prompts that should sit in front of it.
-#[cfg(not(windows))]
-pub fn window_handle(_: &slint::Window) -> isize {
-    0
-}
-
 #[cfg(not(windows))]
 pub fn system_look() -> Look {
     Look { dark: false, high_contrast: None, reduce_motion: false }
@@ -196,10 +190,6 @@ mod win {
             RawWindowHandle::Win32(h) => Some(HWND(h.hwnd.get() as *mut _)),
             _ => None,
         })?
-    }
-
-    pub fn window_handle(window: &slint::Window) -> isize {
-        hwnd(window).map_or(0, |h| h.0 as isize)
     }
 
     /// Opens a file, folder or URL with its default handler. Callers pass
@@ -615,4 +605,4 @@ mod win {
 }
 
 #[cfg(windows)]
-pub use win::{alert, caption_command, clear_notification, computer_name, custom_caption, notify, open, save_file_dialog, single_instance, style_title_bar, system_look, taskbar_progress, window_handle};
+pub use win::{alert, caption_command, clear_notification, computer_name, custom_caption, notify, open, save_file_dialog, single_instance, style_title_bar, system_look, taskbar_progress};

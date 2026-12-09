@@ -48,16 +48,16 @@ fn apply_look(ui: &AppWindow, theme_arg: Option<&str>) -> bool {
 }
 
 fn main() {
+    // Removed in 2.2.2: refuse `--elevated-upgrade` before anything else,
+    // including Velopack startup hooks.
+    if std::env::args_os().skip(1).any(|a| a == "--elevated-upgrade") {
+        std::process::exit(1);
+    }
     selfupdate::startup();
     // Shortcuts start Freshet inside its install folder; leave it, so nothing
     // started from here keeps that folder from being replaced or removed.
     let _ = std::env::set_current_dir(freshet_core::process::neutral_dir());
     let args: Vec<String> = std::env::args().collect();
-    // The elevated copy that updates one package for a "run as administrator"
-    // attempt: no window, no settings, only that one checked winget command.
-    if args.get(1).is_some_and(|a| a == freshet_core::process::elevated::SWITCH) {
-        std::process::exit(freshet_core::process::elevated::main(&args[2..]));
-    }
     // `--preview` shows the real window over sample data in a throwaway folder;
     // it never runs winget.
     let preview = args.iter().any(|a| a == "--preview");
@@ -126,7 +126,6 @@ fn main() {
                 }
             });
             ui.global::<Caption>().set_enabled(custom);
-            freshet_core::process::elevated::OWNER_WINDOW.store(platform::window_handle(ui.window()), std::sync::atomic::Ordering::Relaxed);
         }
         app::App::started();
     });

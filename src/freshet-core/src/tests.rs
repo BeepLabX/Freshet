@@ -4,10 +4,9 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fs;
-use std::io::Write;
 use std::time::Duration;
 
-use crate::engine::{self, Attempt, Commands, ElevationCancelled, Hooks};
+use crate::engine::{self, Attempt, Commands, Hooks};
 use crate::model::{HiddenPackage, HistoryEntry, InstallUi, Package, Preferences};
 use crate::progress::UpdateProgress;
 use crate::sizes::{self, SizeState};
@@ -361,11 +360,8 @@ struct TestCommands {
     fail: RefCell<bool>,
     output: RefCell<String>,
     versions: RefCell<VecDeque<String>>,
-    elevated_calls: RefCell<usize>,
-    decline: RefCell<bool>,
     /// What `installed_program` returns, call by call; `None` once empty.
     programs: RefCell<VecDeque<Option<String>>>,
-    all_users: RefCell<bool>,
     show: RefCell<String>,
     calls: RefCell<Vec<Vec<String>>>,
 }
@@ -387,25 +383,6 @@ impl Commands for TestCommands {
     }
     fn installed_program(&self, _: &Package) -> Option<String> {
         self.programs.borrow_mut().pop_front().flatten()
-    }
-    fn run_elevated(
-        &self,
-        _: &Package,
-        _: InstallUi,
-        all_users: bool,
-        log: &std::path::Path,
-        progress: &mut dyn FnMut(&str),
-        _: Duration,
-    ) -> Result<CommandResult, Box<dyn std::error::Error + Send + Sync>> {
-        if *self.decline.borrow() {
-            return Err(Box::new(ElevationCancelled));
-        }
-        *self.elevated_calls.borrow_mut() += 1;
-        *self.all_users.borrow_mut() = all_users;
-        // The helper appends to the log itself.
-        fs::OpenOptions::new().append(true).open(log)?.write_all(b"elevated installer output\n")?;
-        progress("elevated installer output\n");
-        Ok(CommandResult { exit_code: *self.exit.borrow(), output: self.output.borrow().clone(), error: String::new() })
     }
 }
 
@@ -960,30 +937,25 @@ fn admin_needed_failures() {
 }
 
 #[test]
-fn elevated_attempts() {
+fn retry_link_and_history_compat() {
     let dir = tempfile::tempdir().unwrap();
-    let storage = store(&dir, "elevated-data");
+    let storage = store(&dir, "retry-data");
     let p = &packages()[0];
     let fake = TestCommands { after: RefCell::new("2.7.14".into()), ..Default::default() };
-    let attempt = Attempt { ui: InstallUi::Silent, elevated: true, retry_of: "0123456789abcdef0123456789abcdef".into(), machine_wide: false };
-    let go = || engine::execute(&storage, &fake, p, &attempt, Hooks { started: &mut |_| {}, progress: &mut |_| {}, verifying: &mut || {}, delay: &|| {} }).unwrap();
-    let done = go();
-    assert_eq!(*fake.elevated_calls.borrow(), 1, "An elevated attempt goes through the elevated runner only");
-    assert!(done.outcome == "success" && done.elevated && done.retry_of == attempt.retry_of, "The installed version is still checked, and the retry link is kept");
-    let log = fs::read_to_string(&done.log_file).unwrap();
-    assert!(log.contains("관리자 권한으로 실행") && log.matches("elevated installer output").count() == 1, "The helper's output is in the log once");
+    let attempt = Attempt { ui: InstallUi::Silent, retry_of: "0123456789abcdef0123456789abcdef".into(), machine_wide: false };
+    let done = engine::execute(&storage, &fake, p, &attempt, Hooks { started: &mut |_| {}, progress: &mut |_| {}, verifying: &mut || {}, delay: &|| {} }).unwrap();
+    assert_eq!(fake.calls.borrow().len(), 1, "Updates always run through standard winget");
+    assert!(done.outcome == "success" && !done.elevated && done.retry_of == attempt.retry_of, "The installed version is still checked, and the retry link is kept");
     let saved = storage.read_history().into_iter().find(|h| h.record_id == done.record_id).unwrap();
-    assert!(saved.elevated && saved.retry_of == attempt.retry_of, "Both fields survive a save");
-
-    *fake.decline.borrow_mut() = true;
-    let declined = go();
-    assert!(declined.outcome == "cancelled" && declined.exit_code.is_none() && declined.detail.contains("취소"), "A declined prompt is recorded as cancelled, not failed");
+    assert!(!saved.elevated && saved.retry_of == attempt.retry_of, "The retry link survives a save");
 
     // Plain attempts write neither field, so 1.x sees the same history shape as before.
-    *fake.decline.borrow_mut() = false;
     let plain = run(&storage, &fake, p);
-    let json = fs::read_to_string(dir.path().join("elevated-data").join("history").join(format!("{}.json", plain.record_id))).unwrap();
+    let json = fs::read_to_string(dir.path().join("retry-data").join("history").join(format!("{}.json", plain.record_id))).unwrap();
     assert!(!json.contains("Elevated") && !json.contains("RetryOf"));
+    // Older entries from 2.0..2.2.1 with Elevated: true still read cleanly.
+    let past: HistoryEntry = serde_json::from_str(r#"{"RecordId":"y","Outcome":"success","Elevated":true}"#).unwrap();
+    assert!(past.elevated && past.outcome_line() == "완료 · 버전 확인 · 관리자 권한");
     let old: HistoryEntry = serde_json::from_str(r#"{"RecordId":"x","Outcome":"failed","RetryOf":null}"#).unwrap();
     assert!(!old.elevated && old.retry_of.is_empty(), "Older entries read without the new fields");
 }
@@ -1093,21 +1065,19 @@ PowerShell 7.6.10.0-x64                       Microsoft.PowerShell 7.6.10.0    7
 }
 
 #[test]
-fn machine_wide_runs_elevated_unless_turned_off() {
+fn saved_admin_lists_are_preserved_but_never_elevate() {
     let deck = Package { name: "DeckCraft".into(), id: "ArtCraft.DeckCraft".into(), source: "winget".into(), installed: "0.19.1".into(), available: "0.20.0".into() };
-    let orca = Package { name: "Orca".into(), id: "Orca.Orca".into(), source: "winget".into(), installed: "1".into(), available: "2".into() };
-    let mut prefs = Preferences::default();
-    assert!(prefs.runs_elevated(&deck, true) && !prefs.runs_elevated(&orca, false), "Installed for all users means administrator rights by default");
-    assert!(!prefs.set_elevated(&deck, true, true), "Already on: nothing to save");
-
-    assert!(prefs.set_elevated(&deck, true, false));
-    assert!(!prefs.runs_elevated(&deck, true) && prefs.plain_packages == ["winget/ArtCraft.DeckCraft"], "Turning it off is remembered");
+    let wsl = Package { name: "WSL".into(), id: "Microsoft.WSL".into(), source: "winget".into(), installed: "2.7.14.0".into(), available: "3.0.5".into() };
+    let prefs = Preferences::parse(r#"{"AdminPackages":["winget/Microsoft.WSL"],"PlainPackages":["winget/ArtCraft.DeckCraft"]}"#).unwrap();
+    assert_eq!(prefs.admin_packages, ["winget/Microsoft.WSL"]);
+    assert_eq!(prefs.plain_packages, ["winget/ArtCraft.DeckCraft"]);
+    // In 2.2.2 nothing ever runs elevated, even if saved or machine-wide.
+    assert!(!prefs.runs_elevated(&wsl, false) && !prefs.runs_elevated(&wsl, true));
+    assert!(!prefs.runs_elevated(&deck, true) && !prefs.runs_elevated(&deck, false));
+    // Saving keeps both lists intact for 2.3 compatibility.
     let saved = Preferences::parse(&prefs.to_json()).unwrap();
-    assert_eq!(saved.plain_packages, prefs.plain_packages, "The choice survives a save");
-    assert!(prefs.set_elevated(&deck, true, true) && prefs.plain_packages.is_empty() && prefs.admin_packages.is_empty(), "Back on: machine-wide needs no extra entry");
-
-    assert!(prefs.set_elevated(&orca, false, true) && prefs.runs_elevated(&orca, false), "A per-user app can still be set by hand");
-    assert!(prefs.set_elevated(&orca, false, false) && prefs.admin_packages.is_empty() && prefs.plain_packages.is_empty());
+    assert_eq!(saved.admin_packages, prefs.admin_packages);
+    assert_eq!(saved.plain_packages, prefs.plain_packages);
 
     let old = Preferences::parse(r#"{"AdminPackages":["winget/Microsoft.WSL"]}"#).unwrap();
     assert!(old.plain_packages.is_empty(), "Older files read without the new field");
@@ -1117,11 +1087,14 @@ fn machine_wide_runs_elevated_unless_turned_off() {
 
 #[test]
 fn machine_wide_failure_advice() {
-    for code in [1603, 0x8A150049u32 as i32, 0x8A150030u32 as i32] {
+    for code in [1603, 0x8A150049u32 as i32, 0x8A150030u32 as i32, 0x80073D28u32 as i32, 0x8A150019u32 as i32, 0x80070005u32 as i32] {
         let plain = HistoryEntry { outcome: "failed".into(), exit_code: Some(code), ..Default::default() };
-        assert!(plain.failure().unwrap().next.contains("관리자 권한으로 다시 시도"), "{code:#X}: suggest an elevated retry");
-        let elevated = HistoryEntry { elevated: true, ..plain.clone() };
-        assert_eq!(elevated.failure().unwrap().next, crate::explain::ELEVATED_STILL_FAILED, "{code:#X}: elevated already, so suggest something else");
+        assert!(plain.failure().unwrap().next.contains("Freshet 2.3"), "{code:#X}: point to Freshet 2.3 for administrator installs");
+        assert!(!plain.failure().unwrap().next.contains("관리자 권한으로 다시 시도"), "{code:#X}: must not suggest disabled elevated retry");
+    }
+    for code in [1603, 0x8A150049u32 as i32, 0x8A150030u32 as i32] {
+        let elevated = HistoryEntry { outcome: "failed".into(), exit_code: Some(code), elevated: true, ..Default::default() };
+        assert_eq!(elevated.failure().unwrap().next, crate::explain::ELEVATED_STILL_FAILED, "{code:#X}: older elevated entry keeps its advice");
     }
     let uninstall = HistoryEntry { outcome: "failed".into(), exit_code: Some(0x8A150030u32 as i32), ..Default::default() };
     assert_eq!(uninstall.outcome_line(), "실패 · 이전 버전 제거 실패");
@@ -1133,7 +1106,6 @@ fn machine_wide_msi_gets_all_users() {
     let args = winget::upgrade_arguments_for(&p, InstallUi::Silent, true).unwrap();
     assert!(args.ends_with(&["--custom".to_string(), "ALLUSERS=1".into()]) && !args.contains(&"--override".into()), "Added to winget's switches, never replacing them");
     assert!(!winget::upgrade_arguments(&p, InstallUi::Silent).unwrap().contains(&"--custom".into()));
-    assert_eq!(crate::process::elevated::arguments(&p, InstallUi::Silent, true, "0123456789abcdef0123456789abcdef").last().unwrap(), "--all-users");
 
     // `winget show` as winget 1.30 prints it in Korean and in English.
     assert_eq!(winget::installer_type("찾음 DeckCraft [ArtCraft.DeckCraft]\n설치 관리자:\n  설치 관리자 유형: wix\n  설치 관리자 URL: https://x/y.msi\n").as_deref(), Some("wix"));
@@ -1144,27 +1116,26 @@ fn machine_wide_msi_gets_all_users() {
     let dir = tempfile::tempdir().unwrap();
     let storage = store(&dir, "all-users-data");
     let fake = TestCommands { after: RefCell::new("0.20.0".into()), show: RefCell::new("  Installer Type: wix\n".into()), ..Default::default() };
-    let go = |machine_wide: bool, elevated: bool| {
+    let go = |machine_wide: bool| {
         fake.calls.borrow_mut().clear();
-        let attempt = Attempt { ui: InstallUi::Silent, elevated, retry_of: String::new(), machine_wide };
+        let attempt = Attempt { ui: InstallUi::Silent, retry_of: String::new(), machine_wide };
         engine::execute(&storage, &fake, &p, &attempt, Hooks { started: &mut |_| {}, progress: &mut |_| {}, verifying: &mut || {}, delay: &|| {} }).unwrap()
     };
-    let done = go(true, true);
-    assert!(done.outcome == "success" && *fake.all_users.borrow(), "A machine-wide MSI runs elevated with ALLUSERS=1");
+    let done = go(true);
+    let upgrade = fake.calls.borrow().iter().find(|a| a[0] == "upgrade").cloned().unwrap();
+    assert!(done.outcome == "success" && !done.elevated && upgrade.contains(&"ALLUSERS=1".into()), "A machine-wide MSI runs with standard winget and ALLUSERS=1");
     assert!(fs::read_to_string(&done.log_file).unwrap().contains("ALLUSERS=1 전달"), "The log says why");
 
-    go(true, false);
-    let upgrade = fake.calls.borrow().iter().find(|a| a[0] == "upgrade").cloned().unwrap();
-    assert!(upgrade.contains(&"ALLUSERS=1".into()), "Also when the user turned administrator rights off");
-
-    go(false, false);
+    go(false);
     assert!(fake.calls.borrow().iter().all(|a| a[0] != "show" && !a.contains(&"ALLUSERS=1".into())), "Per-user apps: no extra query, no property");
 
     *fake.show.borrow_mut() = "  Installer Type: exe\n".into();
-    go(true, true);
-    assert!(!*fake.all_users.borrow(), "An EXE installer never gets an MSI property");
+    go(true);
+    let upgrade = fake.calls.borrow().iter().find(|a| a[0] == "upgrade").cloned().unwrap();
+    assert!(!upgrade.contains(&"ALLUSERS=1".into()), "An EXE installer never gets an MSI property");
 
     *fake.show.borrow_mut() = String::new();
-    let unknown = go(true, true);
-    assert!(!*fake.all_users.borrow() && unknown.outcome == "success", "Unknown type: update as before");
+    let unknown = go(true);
+    let upgrade = fake.calls.borrow().iter().find(|a| a[0] == "upgrade").cloned().unwrap();
+    assert!(!upgrade.contains(&"ALLUSERS=1".into()) && unknown.outcome == "success", "Unknown type: update as before");
 }
