@@ -15,7 +15,7 @@ use crate::icons::{self, Icon};
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
-pub const ELEVATION_INSTALL_REQUIRED: &str = "관리자 권한이 필요한 앱은 모든 사용자용 설치판에서 업데이트할 수 있습니다.";
+pub const ELEVATION_INSTALL_REQUIRED: &str = "관리자 권한이 필요한 앱은 Program Files에 설치한 Freshet에서만 업데이트할 수 있습니다. 다운로드 페이지의 MSI 설치 파일로 Freshet을 설치하세요.";
 
 #[cfg(windows)]
 mod install_location;
@@ -25,6 +25,20 @@ mod install_location;
 #[cfg(windows)]
 pub fn protected_install() -> bool {
     install_location::ProtectedExe::current().is_ok()
+}
+
+/// The user-facing reason when Freshet is in Program Files but a folder on the
+/// way is not protected; `None` otherwise (including when it is not installed there).
+#[cfg(windows)]
+pub fn unsafe_install_path() -> Option<String> {
+    install_location::ProtectedExe::current().err()
+        .filter(|e| e.is::<install_location::UnsafePath>())
+        .map(|e| e.to_string())
+}
+
+#[cfg(not(windows))]
+pub fn unsafe_install_path() -> Option<String> {
+    None
 }
 
 /// First thing in every elevated mode (`--elevated-batch`, `--install-msi`): refuse

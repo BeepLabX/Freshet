@@ -290,7 +290,8 @@ impl App {
                 self.update_check = Some(manual);
             } else if manual {
                 about.set_check(3);
-                about.set_note(s("모든 사용자용(MSI)으로 설치한 Freshet에서만 확인할 수 있습니다."));
+                let why = crate::backend::unsafe_install_path();
+                about.set_note(s(why.as_deref().unwrap_or("모든 사용자용(MSI)으로 설치한 Freshet에서만 확인할 수 있습니다.")));
             }
             return;
         };

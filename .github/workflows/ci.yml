@@ -28,6 +28,9 @@ jobs:
       - name: Core tests
         shell: pwsh
         run: cargo test --locked -p freshet-core --features net
+      - name: App install-location and backend tests
+        shell: pwsh
+        run: "cargo test --locked -p freshet backend::"
       - name: Build the app and tools
         shell: pwsh
         run: cargo build --locked --workspace --all-features
