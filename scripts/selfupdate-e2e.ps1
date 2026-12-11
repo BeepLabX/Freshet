@@ -104,7 +104,8 @@ New-Item -ItemType Directory "$data/history" -Force | Out-Null
 '@)
 function DataHashes {
     Get-ChildItem $data -Recurse -File -Filter *.json |
-        Where-Object { $_.FullName -notlike '*download-size-cache*' } |
+        # Caches Freshet refreshes on its own, not settings or history.
+        Where-Object { $_.FullName -notlike '*download-size-cache*' -and $_.Name -ne 'known-issues.json' } |
         ForEach-Object { "$($_.FullName.Substring($data.Length)) $((Get-FileHash $_.FullName).Hash)" } | Sort-Object
 }
 $before = DataHashes
