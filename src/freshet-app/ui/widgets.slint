@@ -234,7 +234,7 @@ export component Segmented inherits Rectangle {
     in property <string> label;
     in property <bool> enabled: true;
     callback picked(int);
-    property <length> item: 80px;
+    in property <length> item: 80px;
 
     accessible-role: radio-group;
     accessible-label: label;

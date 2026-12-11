@@ -291,6 +291,16 @@ impl UpdateList {
         Ok(())
     }
 
+    /// Takes the hidden state of every row from `prefs` after they changed elsewhere.
+    pub fn sync_hidden(&mut self, prefs: &Preferences) {
+        for r in &mut self.rows {
+            r.hidden = is_hidden(prefs, &r.package);
+            if r.hidden {
+                r.selected = false;
+            }
+        }
+    }
+
     pub fn clear_holds(&mut self, prefs: &mut Preferences, save: &mut dyn FnMut(&Preferences) -> io::Result<()>) -> io::Result<()> {
         save_or_restore(prefs, save, |p| p.excluded_ids.clear())?;
         for r in &mut self.rows {

@@ -151,6 +151,11 @@ impl Backend for Preview {
         packages.iter().map(|p| p.id.len() % 4 == 1).collect()
     }
 
+    /// Visual Studio Code stands in for an app that updates itself.
+    fn self_updating(&self, packages: &[Package]) -> Vec<bool> {
+        packages.iter().map(|p| p.id.starts_with("Microsoft.VisualStudioCode")).collect()
+    }
+
     fn delay(&self) {}
 }
 

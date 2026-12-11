@@ -16,6 +16,7 @@ pub mod net;
 pub mod process;
 pub mod progress;
 pub mod running;
+pub mod self_updaters;
 pub mod sizes;
 pub mod storage;
 pub mod table;

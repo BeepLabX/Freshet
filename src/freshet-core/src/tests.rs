@@ -466,17 +466,73 @@ fn installer_that_removes_the_app_is_not_success() {
 
 #[test]
 fn known_issue_apps_are_hidden_once() {
+    use crate::known_issues::KnownIssues;
+    let known = KnownIssues::bundled();
+    let none = |_: &Package| false;
     let orca = Package { name: "Orca".into(), id: "StablyAI.Orca".into(), source: "winget".into(), installed: "1.4.281".into(), available: "1.4.282".into() };
     let other = packages()[0].clone();
     let mut prefs = Preferences::default();
-    assert!(prefs.hide_known_issues(&[other.clone(), orca.clone()]), "First sight of a known-issue app hides it");
+    let done = prefs.auto_hide(&[other.clone(), orca.clone()], &known, &none);
+    assert!(done.changed && done.known == vec!["Orca".to_string()], "First sight of a known-issue app hides it");
     assert!(prefs.hidden_packages.len() == 1 && prefs.hidden_packages[0].matches(&orca));
-    assert!(!prefs.hide_known_issues(&[orca.clone()]), "Already handled");
+    assert!(!prefs.auto_hide(&[orca.clone()], &known, &none).changed, "Already handled");
     prefs.hidden_packages.clear();
-    assert!(!prefs.hide_known_issues(&[orca.clone()]) && prefs.hidden_packages.is_empty(), "An app the user unhid stays visible");
+    assert!(!prefs.auto_hide(&[orca.clone()], &known, &none).changed && prefs.hidden_packages.is_empty(), "An app the user unhid stays visible");
     let back = Preferences::parse(&serde_json::to_string(&prefs).unwrap()).unwrap();
     assert_eq!(back.known_issues_hidden, vec!["winget/StablyAI.Orca".to_string()], "The once-only mark survives a save");
-    assert!(crate::known_issues::known_issue("stablyai.orca", "WINGET").is_some() && crate::known_issues::for_package(&other).is_none());
+    assert!(known.find("stablyai.orca", "WINGET").is_some() && known.for_package(&other).is_none());
+    assert!(known.find("discord.discord", "winget").is_some(), "Discord's updater breaks after a winget upgrade");
+}
+
+#[test]
+fn known_issues_list_parses_leniently() {
+    use crate::known_issues::KnownIssues;
+    let bundled = KnownIssues::bundled();
+    assert!(bundled.updated.len() == 10 && !bundled.issues.is_empty(), "The built-in list is valid");
+    let text = r#"{"format":1,"updated":"2099-01-01","issues":[{"id":"A.B","note":"broken"},{"id":"","note":"x"},{"note":"no id"},7],"self_updating":["winget/C.D","bad"],"not_self_updating":["winget/E.F"]}"#;
+    let list = KnownIssues::parse(text).unwrap();
+    assert_eq!(list.issues.len(), 1, "Bad entries are dropped, not the file");
+    assert_eq!(list.issues[0].source, "winget", "Source defaults to winget");
+    assert_eq!(list.self_updating, vec!["winget/C.D".to_string()]);
+    assert!(KnownIssues::parse(r#"{"format":2,"issues":[]}"#).is_none(), "A newer format is not misread");
+    assert!(KnownIssues::parse("not json").is_none());
+    assert!(KnownIssues::parse(&format!("{{\"format\":1,\"x\":\"{}\"}}", "a".repeat(300 * 1024))).is_none(), "Oversized files are refused");
+    assert_eq!(KnownIssues::starting(Some(text)).updated, "2099-01-01", "A newer cache wins");
+    assert_eq!(KnownIssues::starting(Some(r#"{"format":1,"updated":"2000-01-01","issues":[]}"#)), bundled, "An older cache loses to the built-in list");
+    assert_eq!(KnownIssues::starting(Some("garbage")), bundled);
+    let c = Package { name: "C".into(), id: "C.D".into(), source: "winget".into(), ..Default::default() };
+    let e = Package { name: "E".into(), id: "E.F".into(), source: "winget".into(), ..Default::default() };
+    assert!(list.self_updating(&c, false) && !list.self_updating(&e, true), "The list corrects the detection both ways");
+}
+
+#[test]
+fn self_updating_apps_follow_the_setting() {
+    use crate::known_issues::KnownIssues;
+    let known = KnownIssues::default();
+    let slack = Package { name: "Slack".into(), id: "SlackTechnologies.Slack".into(), source: "winget".into(), ..Default::default() };
+    let other = packages()[0].clone();
+    let detect = |p: &Package| p.id == slack.id;
+    let mut prefs = Preferences::default();
+    assert_eq!(prefs.self_updating_apps, "hide", "Hiding is the default");
+    let done = prefs.auto_hide(&[other.clone(), slack.clone()], &known, &detect);
+    assert_eq!(done.self_updating, vec!["Slack".to_string()]);
+    assert!(prefs.hidden_as_self_updating(&prefs.hidden_packages[0]));
+    prefs.hidden_packages.clear();
+    assert!(!prefs.auto_hide(&[slack.clone()], &known, &detect).changed, "An app the user unhid stays visible");
+
+    let mut prefs = Preferences::default();
+    prefs.hidden_packages.push(crate::model::HiddenPackage { name: "Slack".into(), id: slack.id.clone(), source: "winget".into() });
+    assert!(!prefs.auto_hide(&[slack.clone()], &known, &detect).changed && prefs.self_updating_hidden.is_empty(), "An app the user hid is not taken over");
+
+    let mut prefs = Preferences::default();
+    prefs.auto_hide(&[slack.clone()], &known, &detect);
+    assert!(prefs.set_self_updating_apps("keep") && prefs.hidden_packages.is_empty() && prefs.self_updating_hidden.is_empty(), "Keep brings back what Freshet hid");
+    assert!(!prefs.auto_hide(&[slack.clone()], &known, &detect).changed, "Keep hides nothing");
+    let back = Preferences::parse(&prefs.to_json()).unwrap();
+    assert_eq!(back.self_updating_apps, "keep", "The choice survives a save");
+    assert!(prefs.set_self_updating_apps("hide") && prefs.auto_hide(&[slack.clone()], &known, &detect).changed, "Hide applies at the next scan");
+    assert!(!prefs.set_self_updating_apps("bogus"));
+    assert_eq!(Preferences::parse(r#"{"SelfUpdatingApps":"weird"}"#).unwrap().self_updating_apps, "hide");
 }
 
 #[test]
@@ -1072,6 +1128,7 @@ fn fixture_is_what_2_0_writes() {
     assert_eq!(p.skipped_versions.len(), 1);
     assert_eq!(p.install_modes.len(), 1);
     assert!(p.prerelease_updates && p.admin_packages.len() == 1 && p.plain_packages.len() == 1 && p.theme == "dark" && p.known_issues_hidden.len() == 1);
+    assert!(p.self_updating_apps == "keep" && p.self_updating_hidden.len() == 1);
     assert_eq!(p.to_json().trim_end(), fixture.trim_end(), "the fixture matches 2.0's own output");
 }
 
