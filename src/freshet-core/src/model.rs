@@ -4,6 +4,7 @@
 use chrono::{DateTime, FixedOffset, Local, SecondsFormat};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::known_issues::KnownIssues;
 use crate::table::same_name;
 
 /// One row of `winget upgrade`. Runtime only; never written to disk.
@@ -249,6 +250,16 @@ impl HiddenPackage {
     }
 }
 
+/// What [`Preferences::auto_hide`] did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct AutoHidden {
+    pub changed: bool,
+    /// Names newly moved to the hidden list for a known issue.
+    pub known: Vec<String>,
+    /// Names newly moved there for updating themselves.
+    pub self_updating: Vec<String>,
+}
+
 /// How an installer is asked to run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InstallUi {
@@ -302,6 +313,12 @@ pub struct Preferences {
     /// `source/id` of apps hidden once for a known issue, so an app the user
     /// unhid stays visible.
     pub known_issues_hidden: Vec<String>,
+    /// Apps that update themselves: "hide" moves each to the hidden list the
+    /// first time a scan lists it; "keep" leaves them and marks them instead.
+    pub self_updating_apps: String,
+    /// `source/id` of apps hidden once for updating themselves, so an app the
+    /// user unhid stays visible, and "keep" can bring the rest back.
+    pub self_updating_hidden: Vec<String>,
 }
 
 impl Default for Preferences {
@@ -320,6 +337,8 @@ impl Default for Preferences {
             plain_packages: Vec::new(),
             theme: "system".into(),
             known_issues_hidden: Vec::new(),
+            self_updating_apps: "hide".into(),
+            self_updating_hidden: Vec::new(),
         }
     }
 }
@@ -357,6 +376,10 @@ struct RawPreferences {
     theme: Option<serde_json::Value>,
     #[serde(default)]
     known_issues_hidden: Option<Vec<serde_json::Value>>,
+    #[serde(default)]
+    self_updating_apps: Option<serde_json::Value>,
+    #[serde(default)]
+    self_updating_hidden: Option<Vec<serde_json::Value>>,
 }
 
 fn lenient<T: serde::de::DeserializeOwned>(values: Option<Vec<serde_json::Value>>, valid: impl Fn(&T) -> bool) -> Vec<T> {
@@ -445,25 +468,62 @@ impl Preferences {
             plain_packages: lenient(raw.plain_packages, |v: &String| !v.trim().is_empty()),
             theme: raw.theme.as_ref().and_then(|v| v.as_str()).filter(|v| matches!(*v, "system" | "light" | "dark")).unwrap_or("system").into(),
             known_issues_hidden: lenient(raw.known_issues_hidden, |v: &String| !v.trim().is_empty()),
+            self_updating_apps: raw.self_updating_apps.as_ref().and_then(|v| v.as_str()).filter(|v| matches!(*v, "hide" | "keep")).unwrap_or("hide").into(),
+            self_updating_hidden: lenient(raw.self_updating_hidden, |v: &String| !v.trim().is_empty()),
         })
     }
 
-    /// Hides each listed app with a known issue the first time it shows up.
-    /// Returns whether anything changed.
-    pub fn hide_known_issues(&mut self, packages: &[Package]) -> bool {
-        let mut changed = false;
+    /// Hides apps Freshet advises against updating, each once: apps on the
+    /// known-issues list always, apps that update themselves when the setting
+    /// is "hide". An app the user unhid, or hid on their own, is left as it is.
+    pub fn auto_hide(&mut self, packages: &[Package], known: &KnownIssues, self_updating: &dyn Fn(&Package) -> bool) -> AutoHidden {
+        let mut done = AutoHidden::default();
         for p in packages {
             let key = p.hold_key();
-            if crate::known_issues::for_package(p).is_none() || self.known_issues_hidden.iter().any(|k| same_name(k, &key)) {
-                continue;
-            }
-            if !self.hidden_packages.iter().any(|h| h.matches(p)) {
+            let marked = |keys: &[String]| keys.iter().any(|k| same_name(k, &key));
+            let hidden = self.hidden_packages.iter().any(|h| h.matches(p));
+            if known.for_package(p).is_some() {
+                if marked(&self.known_issues_hidden) {
+                    continue;
+                }
+                if !hidden {
+                    self.hidden_packages.push(HiddenPackage { name: p.name.clone(), id: p.id.clone(), source: p.source.clone() });
+                    done.known.push(p.name.clone());
+                }
+                self.known_issues_hidden.push(key);
+                done.changed = true;
+            } else if self.self_updating_apps == "hide" && self_updating(p) && !hidden && !marked(&self.self_updating_hidden) && !marked(&self.known_issues_hidden) {
                 self.hidden_packages.push(HiddenPackage { name: p.name.clone(), id: p.id.clone(), source: p.source.clone() });
+                self.self_updating_hidden.push(key);
+                done.self_updating.push(p.name.clone());
+                done.changed = true;
             }
-            self.known_issues_hidden.push(key);
-            changed = true;
         }
-        changed
+        done
+    }
+
+    /// Whether `h` is in the hidden list because Freshet found it updates itself.
+    pub fn hidden_as_self_updating(&self, h: &HiddenPackage) -> bool {
+        let key = format!("{}/{}", h.source, h.id);
+        self.self_updating_hidden.iter().any(|k| same_name(k, &key))
+    }
+
+    /// Switches how apps that update themselves are handled. Switching to
+    /// "keep" brings back the ones Freshet hid; switching to "hide" hides them
+    /// at the next scan. Returns whether anything changed.
+    pub fn set_self_updating_apps(&mut self, mode: &str) -> bool {
+        if !matches!(mode, "hide" | "keep") || self.self_updating_apps == mode {
+            return false;
+        }
+        self.self_updating_apps = mode.into();
+        if mode == "keep" {
+            let marks = std::mem::take(&mut self.self_updating_hidden);
+            self.hidden_packages.retain(|h| {
+                let key = format!("{}/{}", h.source, h.id);
+                !marks.iter().any(|k| same_name(k, &key))
+            });
+        }
+        true
     }
 
     /// The installer mode for `p`: its remembered choice, else the global setting.

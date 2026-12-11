@@ -2,6 +2,8 @@
 
 ## 다음 버전
 
+- 업데이트를 권하지 않는 앱 목록을 코드에서 `data/known-issues.json`으로 옮김. Freshet이 시작할 때 저장소의 최신 목록을 받아 쓰므로, 앱을 추가·삭제할 때 새 릴리스가 필요 없음. 받지 못하면 저장된 사본이나 내장 사본을 씀 (`docs/known-issues.md`)
+- 스스로 업데이트하는 앱(Squirrel·Velopack·electron-updater) 자동 감지. 설정 "스스로 업데이트하는 앱"에서 처리 방식 선택: 기본 "숨김"은 처음 발견할 때 숨김 목록으로 옮기고 이유를 남김, "그대로 두기"는 목록에 두고 '숨김 권장' 표시
 - 알려진 문제 자동 숨김에 Discord(`Discord.Discord`) 추가. winget이 실행하는 Discord 설치 프로그램이 Discord 자체 업데이터의 설치 기록(`installer.db`)을 비워, 실행 중인 버전을 다시 설치하려다 "InconsistentInstallerState" 오류가 나는 문제(실제 사례: 1.0.9272 → 1.0.9273). Discord는 스스로 업데이트함
 
 ## 2.3.2

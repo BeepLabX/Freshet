@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "updated": "2026-12-11",
+  "issues": [
+    {
+      "id": "StablyAI.Orca",
+      "source": "winget",
+      "note": "업데이트하면 Orca가 삭제되는 버그가 있습니다. Orca 설치 프로그램이 기존 버전을 지운 뒤 새 버전을 설치하지 못하고도 성공을 알립니다. 새 버전은 Orca 공식 전체 설치본으로 설치하세요."
+    },
+    {
+      "id": "Discord.Discord",
+      "source": "winget",
+      "note": "winget으로 업데이트하면 Discord 자체 업데이터의 설치 기록이 어긋나 \"Attempt to install host that is currently running\" 오류가 날 수 있습니다. Discord는 실행할 때 스스로 업데이트하므로 Freshet에서 업데이트할 필요가 없습니다."
+    }
+  ],
+  "self_updating": [],
+  "not_self_updating": []
+}

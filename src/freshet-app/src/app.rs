@@ -14,7 +14,8 @@ use chrono::Local;
 use freshet_core::elevation::{Target, review_rejections};
 use freshet_core::engine::Attempt;
 use freshet_core::list::{QueueEvent, Tally, UpdateList, run_queue};
-use freshet_core::model::{HistoryEntry, InstallUi, Preferences, Tone};
+use freshet_core::known_issues::{self, KnownIssues};
+use freshet_core::model::{AutoHidden, HistoryEntry, InstallUi, Preferences, Tone};
 use freshet_core::progress::UpdateProgress;
 use freshet_core::sizes::SizeState;
 use freshet_core::storage::{self, Storage};
@@ -28,6 +29,8 @@ use crate::{About, AppWindow, Dialog, HiddenRow, History, HistoryRow, Hidden, Re
 const STORE: &str = "ms-windows-store://pdp/?ProductId=9NBLGGH4NNS1";
 const WINGET_HELP: &str = "https://learn.microsoft.com/windows/package-manager/winget/";
 const SIZE_NOTE: &str = " · 추가 다운로드·의존 패키지는 별도입니다.";
+/// Why an app that updates itself is hidden, or marked 숨김 권장.
+const SELF_UPDATING_NOTE: &str = "이 앱은 스스로 업데이트합니다. Freshet이 winget으로 함께 업데이트하면 앱의 업데이터와 설치 상태가 어긋나 오류가 나거나 앱이 지워질 수 있습니다. 앱을 실행하면 자체 업데이트가 됩니다. 설정의 '스스로 업데이트하는 앱'에서 처리 방식을 바꿀 수 있습니다.";
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -127,6 +130,10 @@ pub struct App {
     _update_timer: slint::Timer,
     notify_timer: slint::Timer,
     _log_timer: slint::Timer,
+    /// Apps Freshet advises against updating: the built-in, cached or fetched list.
+    known: KnownIssues,
+    /// `source/id` of the apps the last scan found updating themselves.
+    detected_self_updaters: Vec<String>,
 }
 
 fn tone_kind(t: Tone) -> i32 {
@@ -143,6 +150,18 @@ fn s(text: impl AsRef<str>) -> SharedString {
     text.as_ref().into()
 }
 
+/// The status line after Freshet hid apps on its own, if it did.
+fn auto_hide_note(done: &AutoHidden) -> Option<String> {
+    let mut parts = Vec::new();
+    if !done.known.is_empty() {
+        parts.push(format!("업데이트하면 문제가 생기는 {}을(를) 숨겼습니다", done.known.join(", ")));
+    }
+    if !done.self_updating.is_empty() {
+        parts.push(format!("스스로 업데이트하는 {}을(를) 숨겼습니다", done.self_updating.join(", ")));
+    }
+    (!parts.is_empty()).then(|| format!("{}. 숨김 목록에서 이유를 확인하세요.", parts.join(" · ")))
+}
+
 fn file_name_safe(text: &str) -> String {
     text.chars().map(|c| if c.is_control() || r#"\/:*?"<>|"#.contains(c) { '_' } else { c }).collect()
 }
@@ -156,7 +175,7 @@ impl App {
         log_timer.start(slint::TimerMode::Repeated, Duration::from_millis(300), || {
             with_app(|a| a.flush_log());
         });
-        let app = App {
+        let mut app = App {
             ui: ui.clone_strong(),
             storage,
             prefs,
@@ -197,8 +216,14 @@ impl App {
             _update_timer: slint::Timer::default(),
             notify_timer: slint::Timer::default(),
             _log_timer: log_timer,
+            known: KnownIssues::bundled(),
+            detected_self_updaters: Vec::new(),
         };
         app.prerelease.store(app.prefs.prerelease_updates, Ordering::Relaxed);
+        if !app.options.preview {
+            let cached = std::fs::read_to_string(app.storage.root().join(known_issues::CACHE_FILE)).ok();
+            app.known = KnownIssues::starting(cached.as_deref());
+        }
         APP.with(|cell| *cell.borrow_mut() = Some(app));
         connect(ui);
         with_app(|a| {
@@ -226,8 +251,117 @@ impl App {
             }
             if !a.options.preview {
                 a.start_update_checks();
+                a.fetch_known_issues();
             }
         });
+    }
+
+    // ---- apps Freshet advises against updating ----
+
+    /// Fetches the current list from the repository, so an app added there is
+    /// handled without a new Freshet. Keeps the list it has when offline.
+    fn fetch_known_issues(&mut self) {
+        #[cfg(feature = "net")]
+        {
+            let cache = self.storage.root().join(known_issues::CACHE_FILE);
+            let lifetime = self.lifetime.clone();
+            std::thread::spawn(move || {
+                use std::io::Read;
+                let mut bytes = Vec::new();
+                let read = freshet_core::net::release_download(known_issues::REMOTE_URL).and_then(|r| r.take(known_issues::MAX_BYTES + 1).read_to_end(&mut bytes).map_err(|e| e.to_string()));
+                let Some(list) = read.ok().and_then(|_| std::str::from_utf8(&bytes).ok()).and_then(KnownIssues::parse) else {
+                    return;
+                };
+                let _ = std::fs::write(&cache, &bytes);
+                if !lifetime.load(Ordering::Relaxed) {
+                    post(move |a| a.known_issues_fetched(list));
+                }
+            });
+        }
+    }
+
+    #[cfg_attr(not(feature = "net"), allow(dead_code))]
+    fn known_issues_fetched(&mut self, list: KnownIssues) {
+        if list == self.known {
+            return;
+        }
+        self.known = list;
+        // A scan already shown is checked again now; during a run, at the next scan.
+        if self.scanned && !self.busy && !self.scan_failed {
+            let packages: Vec<_> = self.list.rows.iter().map(|r| r.package.clone()).collect();
+            let done = self.apply_auto_hide(&packages);
+            if let Some(note) = auto_hide_note(&done) {
+                self.ui.set_status_text(s(note));
+            }
+        }
+        self.render_hidden();
+        self.render_list();
+    }
+
+    fn is_self_updating(&self, p: &freshet_core::model::Package) -> bool {
+        let key = p.hold_key();
+        self.known.self_updating(p, self.detected_self_updaters.iter().any(|k| freshet_core::table::same_name(k, &key)))
+    }
+
+    /// Hides what the list and the setting say to, saves, and updates the rows.
+    fn apply_auto_hide(&mut self, packages: &[freshet_core::model::Package]) -> AutoHidden {
+        let previous = self.prefs.clone();
+        let detected = self.detected_self_updaters.clone();
+        let known = self.known.clone();
+        let is_self = |p: &freshet_core::model::Package| {
+            let key = p.hold_key();
+            known.self_updating(p, detected.iter().any(|k| freshet_core::table::same_name(k, &key)))
+        };
+        let done = self.prefs.auto_hide(packages, &self.known, &is_self);
+        if done.changed {
+            if !self.options.preview && !self.save_prefs() {
+                self.prefs = previous;
+                return AutoHidden::default();
+            }
+            self.list.sync_hidden(&self.prefs);
+            self.render_hidden();
+        }
+        done
+    }
+
+    /// The reason an app is hidden, shown on its note icon. Empty for apps the user hid.
+    fn hidden_note(&self, h: &freshet_core::model::HiddenPackage) -> String {
+        match self.known.find(&h.id, &h.source) {
+            Some(k) => k.note.clone(),
+            None if self.prefs.hidden_as_self_updating(h) => SELF_UPDATING_NOTE.into(),
+            None => String::new(),
+        }
+    }
+
+    /// Why a listed app had better be hidden: its known issue, or that it updates itself.
+    fn advice(&self, p: &freshet_core::model::Package) -> String {
+        match self.known.for_package(p) {
+            Some(k) => k.note.clone(),
+            None if self.is_self_updating(p) => SELF_UPDATING_NOTE.into(),
+            None => String::new(),
+        }
+    }
+
+    fn self_updating_changed(&mut self, choice: i32) {
+        let previous = self.prefs.clone();
+        if !self.prefs.set_self_updating_apps(if choice == 1 { "keep" } else { "hide" }) {
+            return self.render_settings();
+        }
+        if !self.save_prefs() {
+            self.prefs = previous;
+            return self.render_settings();
+        }
+        self.list.sync_hidden(&self.prefs);
+        if self.prefs.self_updating_apps == "keep" {
+            self.ui.set_status_text(s("스스로 업데이트하는 앱을 목록에 두고 '숨김 권장'으로 표시합니다."));
+        } else if self.scanned && !self.busy && !self.scan_failed {
+            let packages: Vec<_> = self.list.rows.iter().map(|r| r.package.clone()).collect();
+            let done = self.apply_auto_hide(&packages);
+            self.ui.set_status_text(s(auto_hide_note(&done).unwrap_or_else(|| "스스로 업데이트하는 앱은 처음 발견할 때 숨김 목록으로 옮깁니다.".into())));
+        }
+        self.render_settings();
+        self.render_hidden();
+        self.render_list();
     }
 
     // ---- Freshet's own updates ----
@@ -432,6 +566,8 @@ impl App {
                     a.render_list();
                 }
             }
+            "keep-self-updating" => a.self_updating_changed(1),
+            "hidden" => a.ui.set_page(3),
             "search" => {
                 a.ui.set_page(1);
                 a.ui.global::<History>().set_query(s("실패"));
@@ -533,6 +669,7 @@ impl App {
             has_icon: icon.is_some(),
             dark_tile: icon.is_some_and(|(_, dark)| *dark),
             icon_letter: s(p.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()),
+            advice: s(self.advice(p)),
         }
     }
 
@@ -611,7 +748,7 @@ impl App {
     }
 
     fn render_hidden(&self) {
-        let rows: Vec<HiddenRow> = self.prefs.hidden_packages.iter().map(|h| HiddenRow { name: s(&h.name), id: s(&h.id), source: s(&h.source), note: s(freshet_core::known_issues::known_issue(&h.id, &h.source).map_or("", |k| k.note)) }).collect();
+        let rows: Vec<HiddenRow> = self.prefs.hidden_packages.iter().map(|h| HiddenRow { name: s(&h.name), id: s(&h.id), source: s(&h.source), note: s(self.hidden_note(h)) }).collect();
         self.ui.global::<Hidden>().set_rows(ModelRc::new(VecModel::from(rows)));
     }
 
@@ -621,6 +758,7 @@ impl App {
         st.set_reduce_motion(self.prefs.reduce_motion);
         st.set_silent_install(self.prefs.silent_install);
         st.set_prerelease_updates(self.prefs.prerelease_updates);
+        st.set_self_updating(i32::from(self.prefs.self_updating_apps == "keep"));
         st.set_theme(match self.prefs.theme.as_str() {
             "light" => 1,
             "dark" => 2,
@@ -685,21 +823,35 @@ impl App {
             if lifetime.load(Ordering::Relaxed) {
                 return;
             }
+            // Which listed apps update themselves: registry and folder reads only.
+            let result = result.map(|(scan, command)| {
+                let found = backend.self_updating(&scan.packages);
+                let keys = scan.packages.iter().zip(found).filter(|(_, on)| *on).map(|(p, _)| p.hold_key()).collect();
+                (scan, command, keys)
+            });
             let result = result.map_err(|e| e.to_string());
             post(move |a| a.scan_done(result));
         });
     }
 
-    fn scan_done(&mut self, result: Result<(freshet_core::winget::Scan, freshet_core::winget::CommandResult), String>) {
+    fn scan_done(&mut self, result: Result<(freshet_core::winget::Scan, freshet_core::winget::CommandResult, Vec<String>), String>) {
         let ui = self.ui.clone_strong();
         let u = ui.global::<Updates>();
         match result {
-            Ok((scan, command)) => {
+            Ok((scan, command, self_updaters)) => {
                 // A newer version than the one skipped shows again.
                 let pruned = self.prefs.prune_skips(&scan.packages);
-                // An app whose update is known to break it is hidden once; unhiding sticks.
-                let newly_hidden: Vec<String> = scan.packages.iter().filter(|p| freshet_core::known_issues::for_package(p).is_some() && !self.prefs.hidden_packages.iter().any(|h| h.matches(p))).map(|p| p.name.clone()).collect();
-                let auto_hidden = self.prefs.hide_known_issues(&scan.packages);
+                // Apps whose update is known to break them, and (by the setting) apps
+                // that update themselves, are hidden once; unhiding sticks.
+                self.detected_self_updaters = self_updaters;
+                let is_self = |p: &freshet_core::model::Package| self.is_self_updating(p);
+                let hidden = {
+                    let mut prefs = self.prefs.clone();
+                    let done = prefs.auto_hide(&scan.packages, &self.known, &is_self);
+                    self.prefs = prefs;
+                    done
+                };
+                let auto_hidden = hidden.changed;
                 self.list = UpdateList::from_scan(scan.packages, &self.prefs, &self.history);
                 if let Some(keys) = &scan.machine_wide {
                     self.list.mark_machine_wide(keys);
@@ -727,8 +879,8 @@ impl App {
                 } else {
                     format!("일부 원본 조회에 문제가 있습니다 (0x{:08X}). 실행 로그를 확인하세요.", command.exit_code as u32)
                 };
-                if auto_hidden && !newly_hidden.is_empty() {
-                    status.push_str(&format!(" · 업데이트하면 문제가 생기는 {}을(를) 숨겼습니다. 숨김 목록에서 이유를 확인하세요.", newly_hidden.join(", ")));
+                if let Some(note) = auto_hide_note(&hidden) {
+                    status.push_str(&format!(" · {note}"));
                 }
                 if scan.skipped > 0 {
                     status.push_str(&format!(" · 정보가 잘린 {}개 항목은 안전하게 제외했습니다.", scan.skipped));
@@ -1680,6 +1832,9 @@ fn connect(ui: &AppWindow) {
     });
     st.on_theme_changed(|i| {
         with_app(|a| a.theme_changed(i));
+    });
+    st.on_self_updating_changed(|i| {
+        with_app(|a| a.self_updating_changed(i));
     });
     let about = ui.global::<About>();
     about.on_install(|| {

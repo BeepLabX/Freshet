@@ -35,5 +35,9 @@
   "Theme": "dark",
   "KnownIssuesHidden": [
     "winget/StablyAI.Orca"
+  ],
+  "SelfUpdatingApps": "keep",
+  "SelfUpdatingHidden": [
+    "winget/SlackTechnologies.Slack"
   ]
 }

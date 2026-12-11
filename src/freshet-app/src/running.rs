@@ -9,6 +9,23 @@ pub fn check(packages: &[Package]) -> Vec<bool> {
     running(packages, &sys::app_folders(), &sys::process_paths())
 }
 
+/// For each package, whether its install folder carries a self-updater
+/// (Squirrel, Velopack, electron-updater). Read-only.
+pub fn self_updating(packages: &[Package]) -> Vec<bool> {
+    let apps = sys::app_folders();
+    packages
+        .iter()
+        .map(|p| {
+            freshet_core::icons::match_icon(p, &apps).is_some_and(|app| {
+                let folder = std::path::Path::new(&app.reference);
+                let entries: Vec<String> = std::fs::read_dir(folder).map(|d| d.filter_map(|e| e.ok()).take(500).map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+                let yml = folder.join("resources").join("app-update.yml").is_file();
+                freshet_core::self_updaters::detect(&entries, yml).is_some()
+            })
+        })
+        .collect()
+}
+
 #[cfg(not(windows))]
 mod sys {
     use super::InstalledIcon;

@@ -82,6 +82,10 @@ pub trait Backend: Send + Sync + 'static {
     fn delay(&self);
     /// For each package, whether the app looks like it is running.
     fn running(&self, packages: &[Package]) -> Vec<bool>;
+    /// For each package, whether its install looks like it updates itself.
+    fn self_updating(&self, packages: &[Package]) -> Vec<bool> {
+        vec![false; packages.len()]
+    }
     /// Whether this installation is allowed to elevate at all.
     fn elevation_allowed(&self) -> Result<(), BoxError> {
         Ok(())
@@ -200,6 +204,10 @@ impl Backend for Real {
 
     fn running(&self, packages: &[Package]) -> Vec<bool> {
         crate::running::check(packages)
+    }
+
+    fn self_updating(&self, packages: &[Package]) -> Vec<bool> {
+        crate::running::self_updating(packages)
     }
 
     fn elevation_allowed(&self) -> Result<(), BoxError> {
