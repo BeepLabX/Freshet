@@ -477,6 +477,7 @@ fn known_issue_apps_are_hidden_once() {
     let back = Preferences::parse(&serde_json::to_string(&prefs).unwrap()).unwrap();
     assert_eq!(back.known_issues_hidden, vec!["winget/StablyAI.Orca".to_string()], "The once-only mark survives a save");
     assert!(crate::known_issues::known_issue("stablyai.orca", "WINGET").is_some() && crate::known_issues::for_package(&other).is_none());
+    assert!(crate::known_issues::known_issue("discord.discord", "winget").is_some(), "Discord's updater breaks after a winget upgrade");
 }
 
 #[test]
